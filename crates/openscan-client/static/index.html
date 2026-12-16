@@ -53,8 +53,25 @@
       </label>
       <button id="btn-add">Add account</button>
     </div>
-    <div class="note">Credentials are stored in the local SQLite only. SDA is decrypted at login time with the <code>SDA_SALT</code> environment variable (set it before starting the client).</div>
+    <div class="note">Credentials are stored in the local SQLite only. SDA is decrypted at login time with the SDA salt shown below (your private value, saved on this machine only).</div>
     <div id="add-msg" class="msg"></div>
+  </div>
+
+  <h2>SDA salt (private, local only)</h2>
+  <div class="card">
+    <div class="row">
+      <label>Your SDA salt
+        <input id="in-salt" type="password" placeholder="leave empty to use the derived default" autocomplete="off" />
+      </label>
+      <button id="btn-salt-save">Save salt</button>
+      <button class="ghost" id="btn-salt-clear">Use derived default</button>
+    </div>
+    <div class="note">
+      Current: <span id="salt-status">loading...</span>. The salt is <b>never</b> preconfigured in this open-source client and is <b>never uploaded</b>.
+      If you leave it empty, a stable default is derived from your first account name, so it survives a reinstall / machine change.
+      <b>Important:</b> if your SDA was exported from another system, set the salt that system used to encrypt it -- otherwise decryption will fail.
+    </div>
+    <div id="salt-msg" class="msg"></div>
   </div>
 
   <h2>Accounts</h2>
@@ -143,6 +160,33 @@ async function doAdd() {
   }
 }
 
+async function loadSalt() {
+  try {
+    const s = await api('/api/salt');
+    const label = s.source === 'custom'
+      ? 'custom salt set (' + s.len + ' chars)'
+      : 'derived default (' + s.len + ' chars)';
+    $('salt-status').textContent = label;
+  } catch (e) {
+    $('salt-status').textContent = 'unavailable';
+  }
+}
+
+async function saveSalt(value) {
+  try {
+    const res = await api('/api/salt', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ salt: value })
+    });
+    setMsg($('salt-msg'), res.message, true);
+    $('in-salt').value = '';
+    loadSalt();
+  } catch (e) {
+    setMsg($('salt-msg'), e.message, false);
+  }
+}
+
 async function doDelete(id) {
   if (!confirm('Delete account #' + id + '?')) return;
   try {
@@ -164,7 +208,7 @@ async function doLogin(id, btn) {
       ' · access_token_len=' + (res.access_token_len || 0), true);
     loadAccounts();
   } catch (e) {
-    setMsg($('login-msg'), 'Login failed: ' + e.message + ' (check credentials / SDA_SALT / network)', false);
+    setMsg($('login-msg'), 'Login failed: ' + e.message + ' (check credentials / SDA salt / network)', false);
   } finally {
     btn.disabled = false; btn.textContent = original;
   }
@@ -172,7 +216,10 @@ async function doLogin(id, btn) {
 
 $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
+$('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
+$('btn-salt-clear').onclick = () => saveSalt('');
 loadAccounts();
+loadSalt();
 </script>
 </body>
 </html>

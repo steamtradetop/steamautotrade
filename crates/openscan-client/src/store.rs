@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use chrono::Local;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use steam_login::{AccountCredential, AccountStore};
 
 /// Local account store backed by SQLite.
@@ -46,10 +46,59 @@ impl LocalAccountStore {
                 sda        TEXT NOT NULL DEFAULT '',
                 cookie     TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS app_config (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
              );",
         )
         .map_err(|e| format!("failed to init schema: {}", e))?;
         Ok(Self { conn: Mutex::new(conn) })
+    }
+
+    /// Read a local config value (e.g. the user's private SDA salt).
+    pub fn get_config(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT value FROM app_config WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed to read config '{}': {}", key, e))
+    }
+
+    /// Write a local config value. Never uploaded; stays in this SQLite file.
+    pub fn set_config(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute(
+            "INSERT INTO app_config (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| format!("failed to save config '{}': {}", key, e))?;
+        Ok(())
+    }
+
+    /// Remove a local config value (used to clear the custom salt).
+    pub fn remove_config(&self, key: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute("DELETE FROM app_config WHERE key = ?1", params![key])
+            .map_err(|e| format!("failed to remove config '{}': {}", key, e))?;
+        Ok(())
+    }
+
+    /// The first (lowest id) account name. Used as a stable base for deriving the default salt,
+    /// so a reinstall / machine change with the same account reproduces the same salt.
+    pub fn first_suser(&self) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT suser FROM steam_user_trade ORDER BY id LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed to read first account: {}", e))
     }
 
     /// List all accounts in a safe view (secrets redacted).

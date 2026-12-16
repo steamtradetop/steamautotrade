@@ -13,6 +13,7 @@ use serde::Deserialize;
 use steam_login::{PrintLogger, SteamLogin};
 use tower_http::services::ServeDir;
 
+use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
 use crate::store::{AccountView, LocalAccountStore};
 
 /// Shared application state.
@@ -26,6 +27,12 @@ pub struct AddAccountInput {
     pub suser: String,
     pub pwd: String,
     pub sda: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaltInput {
+    /// Empty string clears the custom salt and falls back to the derived default.
+    pub salt: String,
 }
 
 /// API message envelope.
@@ -46,6 +53,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts", get(list_accounts).post(add_account))
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
+        .route("/api/salt", get(get_salt).post(set_salt))
         .nest_service("/static", ServeDir::new("static"))
         .with_state(state)
 }
@@ -91,8 +99,17 @@ async fn login_account(
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     };
 
+    // Resolve the local salt (user-set or derived); it is passed into the algorithm,
+    // never hardcoded in the open-source login crate.
+    let (salt, _) = match resolve_and_pin(&st.store) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response()
+        }
+    };
+
     let logger = Arc::new(PrintLogger);
-    let login = SteamLogin::new(st.store.clone(), logger);
+    let login = SteamLogin::new(st.store.clone(), logger, salt);
     match login.login(&suser).await {
         Ok(outcome) => {
             let body = serde_json::json!({
@@ -106,5 +123,34 @@ async fn login_account(
             Json(body).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("login failed: {}", e))).into_response(),
+    }
+}
+
+/// Show salt metadata only (source + length), never the value itself.
+async fn get_salt(State(st): State<AppState>) -> Response {
+    match salt_view(&st.store) {
+        Ok(view) => Json(view).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Save (or clear) the user's private salt locally. Nothing is uploaded.
+async fn set_salt(
+    State(st): State<AppState>,
+    Json(input): Json<SaltInput>,
+) -> Response {
+    match set_custom_salt(&st.store, &input.salt) {
+        Ok(_) => {
+            let body = serde_json::json!({
+                "ok": true,
+                "message": if input.salt.is_empty() {
+                    "custom salt cleared; will derive a default from the first account"
+                } else {
+                    "salt saved locally"
+                },
+            });
+            Json(body).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     }
 }

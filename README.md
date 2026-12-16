@@ -48,8 +48,14 @@ and update time).
 In the browser: add an account (`suser` + password + encrypted SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
 
+**SDA salt (private, local only).** The salt used to decrypt SDA is never bundled with this
+open-source client. In the UI you can set your own salt (saved in `openscan.db`, never uploaded).
+If you leave it unset, a stable default is derived from your first account name plus a fixed
+public seed, so a reinstall / machine change with the same account reproduces the same salt.
+If your SDA was exported from another system, set the salt that system used to encrypt it.
+
 > Advanced: `--port` picks a port (default 8080; auto-increments if taken), `--db` picks the
-> SQLite path, and `SDA_SALT` overrides the built-in salt. None of these are needed for normal use.
+> SQLite path. Neither is needed for normal use.
 
 Building the Windows executable (maintainers; end users just get the `.exe`):
 ```bash

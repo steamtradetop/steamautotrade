@@ -66,11 +66,14 @@ impl std::error::Error for LoginError {}
 pub struct SteamLogin<S: AccountStore, L: Logger> {
     store: Arc<S>,
     logger: Arc<L>,
+    /// SDA decryption salt, supplied by the caller (local client / private deployment).
+    /// Never hardcoded in this crate; it must match the salt used to encrypt the SDA data.
+    sda_salt: String,
     client: reqwest::Client,
 }
 
 impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
-    pub fn new(store: Arc<S>, logger: Arc<L>) -> Self {
+    pub fn new(store: Arc<S>, logger: Arc<L>, sda_salt: impl Into<String>) -> Self {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .danger_accept_invalid_certs(true)
@@ -79,7 +82,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
             .build()
             .expect("failed to build HTTP client");
-        Self { store, logger, client }
+        Self { store, logger, sda_salt: sda_salt.into(), client }
     }
 
     fn log(&self, msg: &str) {
@@ -103,8 +106,8 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             return Err(LoginError::Credential("account missing SDA".into()));
         }
 
-        // 2. Decrypt SDA -> shared_secret.
-        let sda = decrypt_sda(&cred.sda, suser).map_err(LoginError::Sda)?;
+        // 2. Decrypt SDA -> shared_secret (salt is caller-supplied, never hardcoded here).
+        let sda = decrypt_sda(&cred.sda, suser, &self.sda_salt).map_err(LoginError::Sda)?;
         let shared_secret = sda
             .get("shared_secret")
             .and_then(|v| v.as_str())

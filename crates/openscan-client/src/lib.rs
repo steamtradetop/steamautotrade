@@ -4,6 +4,7 @@
 //! This crate now also provides the runnable local client: an embedded Web UI backed by
 //! a local SQLite account store, wired to the shared open-source `steam-login` algorithm.
 
+pub mod salt;
 pub mod store;
 pub mod web;
 

@@ -1,7 +1,11 @@
 //! SDA decryption: extract shared_secret / Session and other fields from base64 SDA data.
-//! Algorithm comes from the public steamauto implementation (AES-256-ECB, key derived from account name + salt).
-//! The salt is a fixed platform-wide constant shipped with the client -- users never need to configure it.
-//! It can still be overridden via the SDA_SALT env var for advanced/self-hosted setups.
+//! Algorithm comes from the public steamauto implementation (AES-256-ECB, key derived from
+//! account name + salt).
+//!
+//! IMPORTANT: the salt is NEVER stored in this open-source crate. It is caller-supplied
+//! (see `decrypt_sda(sda, steamuser, salt)`). SDA is ciphertext produced elsewhere, so the
+//! salt must match the one used at encryption time. The local client manages the salt and
+//! keeps it on the user's machine only.
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyInit};
 use aes::Aes256;
@@ -10,35 +14,28 @@ use serde_json::Value;
 
 type Aes256EcbDec = ecb::Decryptor<Aes256>;
 
-/// Fixed salt used by the platform to encrypt SDA data. Shipped with the client so end users
-/// never have to set an environment variable. Matches the pro_steam deployment value.
-pub const DEFAULT_SDA_SALT: &str = "steam78.com";
+/// Public, non-secret padding used only when the caller passes an empty salt.
+/// Its sole purpose is to keep `build_aes_key` from looping forever; it is not a credential
+/// and MUST NOT be mistaken for a real SDA salt. An empty salt will not decrypt real SDA.
+const EMPTY_SALT_PADDING: &str = "openscan-empty-salt-pad";
 
-/// Derive the AES key from the account name: pad with salt to 32 bytes if shorter, truncate to 32 bytes.
-/// The salt is never empty in practice (defaults to `DEFAULT_SDA_SALT`), so the loop always terminates.
+/// Derive the AES key from account name + salt: pad with salt up to 32 bytes, then truncate.
+/// Mirrors the upstream implementation exactly, so a correct salt reproduces the same key.
 fn build_aes_key(steamuser: &str, salt: &str) -> [u8; 32] {
-    let salt = if salt.is_empty() { DEFAULT_SDA_SALT } else { salt };
+    let padding = if salt.is_empty() { EMPTY_SALT_PADDING } else { salt };
     let mut key = steamuser.to_string();
     while key.len() < 32 {
-        key.push_str(salt);
+        key.push_str(padding);
     }
     let mut result = [0u8; 32];
     result.copy_from_slice(&key.as_bytes()[..32]);
     result
 }
 
-/// Resolve the salt: env var `SDA_SALT` if set (and non-empty), otherwise the built-in default.
-pub fn resolve_salt() -> String {
-    match std::env::var("SDA_SALT") {
-        Ok(s) if !s.is_empty() => s,
-        _ => DEFAULT_SDA_SALT.to_string(),
-    }
-}
-
-/// Decrypt SDA. Uses the built-in salt by default; override with env var SDA_SALT if needed.
-pub fn decrypt_sda(sda_base64: &str, steamuser: &str) -> Result<Value, String> {
-    let salt = resolve_salt();
-    let key = build_aes_key(steamuser, &salt);
+/// Decrypt SDA with a caller-supplied salt. The salt is managed by the caller (local client
+/// or private deployment) and is never hardcoded here.
+pub fn decrypt_sda(sda_base64: &str, steamuser: &str, salt: &str) -> Result<Value, String> {
+    let key = build_aes_key(steamuser, salt);
 
     let encrypted = base64::engine::general_purpose::STANDARD
         .decode(sda_base64)
@@ -62,15 +59,26 @@ mod tests {
 
     #[test]
     fn key_length_is_32() {
-        let k = build_aes_key("abc", "salt");
-        assert_eq!(k.len(), 32);
+        assert_eq!(build_aes_key("abc", "salt").len(), 32);
     }
 
     #[test]
-    fn empty_salt_falls_back_to_default_no_hang() {
-        // Would hang forever with the old implementation (push_str("") never grows the key).
-        let k = build_aes_key("abc", "");
-        assert_eq!(k.len(), 32);
-        assert_eq!(resolve_salt(), DEFAULT_SDA_SALT);
+    fn empty_salt_does_not_hang() {
+        // Old code did push_str("") forever. Empty salt now uses a public padding constant.
+        assert_eq!(build_aes_key("abc", "").len(), 32);
+    }
+
+    #[test]
+    fn salt_changes_key() {
+        // Different salts must produce different keys (so a wrong salt cannot decrypt).
+        let a = build_aes_key("abc", "salt-a");
+        let b = build_aes_key("abc", "salt-b");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn empty_salt_padding_is_not_a_secret() {
+        // Guard against accidentally reintroducing a private salt as the empty fallback.
+        assert!(!EMPTY_SALT_PADDING.contains("steam78"));
     }
 }
