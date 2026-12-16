@@ -80,6 +80,12 @@ If you leave it unset, a stable default is derived from your first account name 
 public seed, so a reinstall / machine change with the same account reproduces the same salt.
 If your SDA was exported from another system, set the salt that system used to encrypt it.
 
+**Network proxy (optional).** Login talks to `api.steampowered.com`. On networks that cannot reach it
+directly, set a proxy in the UI (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080` from
+Clash/V2Ray); it is saved locally in `Steamtop.db`. Leave it empty to use your system proxy or
+environment variables (`HTTP_PROXY`/`HTTPS_PROXY`). A login that fails at the RSA step with a
+network error almost always needs a proxy. The production system likewise logs in through proxies.
+
 > Advanced: `--port` picks a port (default 8080; auto-increments if taken), `--db` picks the
 > SQLite path. Neither is needed for normal use.
 

@@ -73,16 +73,45 @@ pub struct SteamLogin<S: AccountStore, L: Logger> {
 }
 
 impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
-    pub fn new(store: Arc<S>, logger: Arc<L>, sda_salt: impl Into<String>) -> Self {
-        let client = reqwest::Client::builder()
+    /// Build the HTTP client.
+    ///
+    /// - `proxy = Some(url)`: force all requests through that proxy (http/https/socks5).
+    /// - `proxy = None`: follow the OS proxy settings (enabled via reqwest `system-proxy`)
+    ///   and the standard `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` env vars. This is essential
+    ///   on networks that cannot reach api.steampowered.com directly.
+    fn build_client(proxy: Option<&str>) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .danger_accept_invalid_certs(true)
-            .no_proxy()
             .cookie_store(true)
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
-            .build()
-            .expect("failed to build HTTP client");
-        Self { store, logger, sda_salt: sda_salt.into(), client }
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36");
+        if let Some(url) = proxy {
+            let url = url.trim();
+            if !url.is_empty() {
+                let p = reqwest::Proxy::all(url)
+                    .map_err(|e| format!("invalid proxy '{}': {}", url, e))?;
+                builder = builder.proxy(p);
+            }
+        }
+        builder.build().map_err(|e| format!("failed to build HTTP client: {}", e))
+    }
+
+    /// Constructor with an explicit proxy (None = follow system/env proxy).
+    pub fn new_with_proxy(
+        store: Arc<S>,
+        logger: Arc<L>,
+        sda_salt: impl Into<String>,
+        proxy: Option<&str>,
+    ) -> Result<Self, String> {
+        let client = Self::build_client(proxy)?;
+        Ok(Self { store, logger, sda_salt: sda_salt.into(), client })
+    }
+
+    /// Backward-compatible constructor: no forced proxy (system/env proxy applies).
+    /// Panics only if the client cannot be built at all (same as before).
+    pub fn new(store: Arc<S>, logger: Arc<L>, sda_salt: impl Into<String>) -> Self {
+        Self::new_with_proxy(store, logger, sda_salt, None)
+            .expect("failed to build HTTP client")
     }
 
     fn log(&self, msg: &str) {
@@ -388,19 +417,39 @@ mod tests {
     use super::*;
     use crate::AccountCredential;
 
+    // Dummy store satisfying the bounds so we can call associated functions in tests.
+    struct DummyStore;
+    #[async_trait::async_trait]
+    impl AccountStore for DummyStore {
+        async fn load(&self, _: &str) -> Result<AccountCredential, String> { unimplemented!() }
+        async fn save_cookie(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> { unimplemented!() }
+    }
+
     #[test]
     fn merge_cookie_replaces_login_secure() {
-        // merge_cookie is an associated function; call it via a dummy type satisfying the bounds.
-        struct DummyStore;
-        #[async_trait::async_trait]
-        impl AccountStore for DummyStore {
-            async fn load(&self, _: &str) -> Result<AccountCredential, String> { unimplemented!() }
-            async fn save_cookie(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> { unimplemented!() }
-        }
         let old = "a=1; steam_login_secure=OLD; b=2";
         let new = SteamLogin::<DummyStore, crate::NoopLogger>::merge_cookie(old, "NEW");
         assert!(new.contains("steamLoginSecure=NEW"));
         assert!(!new.contains("OLD"));
         assert!(new.contains("a=1"));
+    }
+
+    #[test]
+    fn build_client_with_valid_proxy() {
+        // A well-formed proxy URL must build successfully.
+        assert!(SteamLogin::<DummyStore, crate::NoopLogger>::build_client(Some("http://127.0.0.1:7890")).is_ok());
+    }
+
+    #[test]
+    fn build_client_with_invalid_proxy() {
+        // A malformed proxy URL must be reported, not silently ignored.
+        assert!(SteamLogin::<DummyStore, crate::NoopLogger>::build_client(Some("not a url")).is_err());
+    }
+
+    #[test]
+    fn build_client_without_proxy() {
+        // None / empty means follow system or direct connection.
+        assert!(SteamLogin::<DummyStore, crate::NoopLogger>::build_client(None).is_ok());
+        assert!(SteamLogin::<DummyStore, crate::NoopLogger>::build_client(Some("  ")).is_ok());
     }
 }

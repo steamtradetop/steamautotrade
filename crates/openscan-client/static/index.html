@@ -94,6 +94,19 @@
     <div id="salt-msg" class="msg"></div>
   </div>
 
+  <h2 data-i18n="h_proxy"></h2>
+  <div class="card">
+    <div class="row">
+      <label><span data-i18n="lbl_proxy"></span>
+        <input id="in-proxy" data-ph="ph_proxy" autocomplete="off" />
+      </label>
+      <button id="btn-proxy-save" data-i18n="btn_proxy_save"></button>
+      <button class="ghost" id="btn-proxy-clear" data-i18n="btn_proxy_clear"></button>
+    </div>
+    <div class="note" data-i18n="note_proxy"></div>
+    <div id="proxy-msg" class="msg"></div>
+  </div>
+
   <h2 data-i18n="h_accounts"></h2>
   <div class="card">
     <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
@@ -126,6 +139,10 @@ const I18N = {
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
     note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
+    h_proxy: 'Network proxy (optional)', lbl_proxy: 'Proxy URL', ph_proxy: 'e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080',
+    btn_proxy_save: 'Save proxy', btn_proxy_clear: 'Clear proxy',
+    note_proxy: 'If Steam is not reachable directly, set a proxy here (Clash / V2Ray local address). Leave empty to use your system proxy or a direct connection. Needed on networks that block api.steampowered.com.',
+    proxy_saved: 'proxy saved locally', proxy_cleared: 'proxy cleared; using system/env proxy or direct',
     h_accounts: 'Accounts', btn_refresh: 'Refresh',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
     empty: 'No accounts yet. Add one above to get started.',
@@ -136,7 +153,7 @@ const I18N = {
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: 'Login failed: {e} (check credentials / SDA salt / network)',
+    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, set a proxy above (Clash/V2Ray) or check credentials.',
     err_suser: 'Account name is required', err_bad_resp: 'invalid server response',
     salt_custom: 'custom salt set ({n} chars)', salt_derived: 'derived default ({n} chars)', salt_unavail: 'unavailable',
     salt_saved: 'salt saved locally', salt_cleared: 'custom salt cleared; will derive a default from the first account',
@@ -151,6 +168,10 @@ const I18N = {
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
+    h_proxy: '网络代理（可选）', lbl_proxy: '代理地址', ph_proxy: '例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
+    btn_proxy_save: '保存代理', btn_proxy_clear: '清除代理',
+    note_proxy: '如果网络直连不了 Steam，在这里填代理地址（Clash / V2Ray 的本地地址）。留空则走系统代理或直连。登录卡在 RSA 请求多半就是需要代理。',
+    proxy_saved: '代理已保存到本地', proxy_cleared: '代理已清除，将走系统代理或直连',
     h_accounts: '账号列表', btn_refresh: '刷新',
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
     empty: '还没有账号，请在上方添加一个。',
@@ -161,7 +182,7 @@ const I18N = {
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: '登录失败：{e}（请检查凭据 / SDA salt / 网络）',
+    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请在上方设置代理（Clash/V2Ray）或检查凭据。',
     err_suser: '账号名不能为空', err_bad_resp: '服务器响应无效',
     salt_custom: '已设置自定义 salt（{n} 字符）', salt_derived: '派生默认值（{n} 字符）', salt_unavail: '不可用',
     salt_saved: 'salt 已保存到本地', salt_cleared: '已清除自定义 salt，将根据第一个账号派生默认值',
@@ -189,6 +210,7 @@ function applyLang() {
   // Re-render dynamic parts that contain translated text.
   loadAccounts();
   loadSalt();
+  loadProxy();
 }
 
 async function setLang(lang) {
@@ -372,6 +394,28 @@ async function saveSalt(value) {
   }
 }
 
+async function loadProxy() {
+  try {
+    const s = await api('/api/proxy');
+    $('in-proxy').value = s.proxy || '';
+  } catch (e) {
+    // leave empty on error
+  }
+}
+
+async function saveProxy(value) {
+  try {
+    const res = await api('/api/proxy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proxy: value })
+    });
+    setMsg($('proxy-msg'), value ? t('proxy_saved') : t('proxy_cleared'), true);
+    $('in-proxy').value = res.proxy || '';
+  } catch (e) {
+    setMsg($('proxy-msg'), e.message, false);
+  }
+}
+
 async function doDelete(id) {
   if (!confirm(t('confirm_del', {id:id}))) return;
   try {
@@ -402,6 +446,8 @@ $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
 $('btn-salt-clear').onclick = () => saveSalt('');
+$('btn-proxy-save').onclick = () => saveProxy($('in-proxy').value);
+$('btn-proxy-clear').onclick = () => saveProxy('');
 $('lang-en').onclick = () => setLang('en');
 $('lang-zh').onclick = () => setLang('zh');
 

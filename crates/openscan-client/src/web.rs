@@ -40,8 +40,15 @@ pub struct LangInput {
     pub lang: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ProxyInput {
+    pub proxy: String,
+}
+
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
+/// Config key for the optional network proxy (stored locally in SQLite).
+const PROXY_CONFIG_KEY: &str = "network_proxy";
 
 /// API message envelope.
 #[derive(serde::Serialize)]
@@ -63,6 +70,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/accounts/:id/code", get(account_code))
         .route("/api/salt", get(get_salt).post(set_salt))
+        .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
         .nest_service("/static", ServeDir::new("static"))
         .with_state(state)
@@ -160,8 +168,22 @@ async fn login_account(
         }
     };
 
+    // Optional per-user proxy (e.g. http://127.0.0.1:7890). Empty = follow system/env proxy
+    // or connect directly. Essential for networks that cannot reach Steam directly.
+    let proxy = st.store.get_config(PROXY_CONFIG_KEY).unwrap_or(None).unwrap_or_default();
+
     let logger = Arc::new(PrintLogger);
-    let login = SteamLogin::new(st.store.clone(), logger, salt);
+    let login = match SteamLogin::new_with_proxy(
+        st.store.clone(),
+        logger,
+        salt,
+        if proxy.trim().is_empty() { None } else { Some(&proxy) },
+    ) {
+        Ok(l) => l,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, msg(false, format!("proxy error: {}", e))).into_response()
+        }
+    };
     match login.login(&suser).await {
         Ok(outcome) => {
             let body = serde_json::json!({
@@ -282,4 +304,45 @@ async fn set_lang(
         Ok(_) => Json(serde_json::json!({ "ok": true, "lang": input.lang })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
+}
+
+/// Read the saved optional network proxy (empty = follow system/env proxy or direct).
+async fn get_proxy(State(st): State<AppState>) -> Response {
+    match st.store.get_config(PROXY_CONFIG_KEY) {
+        Ok(proxy) => Json(serde_json::json!({ "proxy": proxy.unwrap_or_default() })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Save (or clear) the optional network proxy locally. Validated by the login client on use.
+async fn set_proxy(
+    State(st): State<AppState>,
+    Json(input): Json<ProxyInput>,
+) -> Response {
+    let proxy = input.proxy.trim().to_string();
+    if !proxy.is_empty() && reqwest_proxy_valid(&proxy).is_err() {
+        return (StatusCode::BAD_REQUEST, msg(false, "invalid proxy URL")).into_response();
+    }
+    match st.store.set_config(PROXY_CONFIG_KEY, &proxy) {
+        Ok(_) => {
+            Json(serde_json::json!({
+                "ok": true,
+                "proxy": proxy,
+                "message": if proxy.is_empty() { "proxy cleared; will use system/env proxy or direct" } else { "proxy saved locally" },
+            }))
+            .into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Lightweight proxy URL validation at save time (the login client validates again on use).
+fn reqwest_proxy_valid(url: &str) -> Result<(), ()> {
+    const SCHEMES: [&str; 4] = ["http://", "https://", "socks5://", "socks5h://"];
+    for s in SCHEMES {
+        if url.starts_with(s) && url.len() > s.len() {
+            return Ok(());
+        }
+    }
+    Err(())
 }
