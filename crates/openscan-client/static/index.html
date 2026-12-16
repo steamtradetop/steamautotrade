@@ -98,6 +98,7 @@
     <nav>
       <button class="nav-item active" data-page="accounts" data-i18n="nav_accounts"></button>
       <button class="nav-item" data-page="settings" data-i18n="nav_settings"></button>
+      <button class="nav-item" data-page="about" data-i18n="nav_about"></button>
     </nav>
     <div class="side-foot" data-i18n="side_foot"></div>
   </aside>
@@ -187,8 +188,10 @@
         </div>
         <div id="salt-msg" class="msg"></div>
       </div>
+    </section>
 
-      <div class="card about">
+    <section id="page-about" class="page about" hidden>
+      <div class="card">
         <h2 data-i18n="h_about"></h2>
         <p data-i18n="about_1"></p>
         <p data-i18n="about_2"></p>
@@ -228,13 +231,13 @@ const tbody = $('tbody');
 
 const I18N = {
   en: {
-    nav_accounts: 'Accounts', nav_settings: 'Settings',
+    nav_accounts: 'Accounts', nav_settings: 'General settings', nav_about: 'About',
     side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_accounts: 'My accounts', btn_add_open: 'Add account', btn_cancel: 'Cancel', btn_refresh: 'Refresh',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
     lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA JSON (plaintext)', ph_sda: 'paste the JSON containing shared_secret, e.g. {"shared_secret":"..."}',
-    btn_add: 'Save account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt in Settings).',
+    btn_add: 'Save account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt in General settings).',
     h_salt: 'SDA salt (private, local only)', lbl_salt: 'Your SDA salt (optional)', ph_salt: 'only fill to override the active default',
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
@@ -268,7 +271,7 @@ const I18N = {
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, check Settings → Network proxy or the credentials.',
+    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, check General settings → Network proxy or the credentials.',
     err_suser: 'Account name is required', err_bad_resp: 'invalid server response',
     salt_custom: 'custom salt set ({n} chars)', salt_derived: 'derived default ({n} chars)', salt_unavail: 'unavailable',
     salt_saved: 'salt saved locally', salt_cleared: 'custom salt cleared; will derive a default from the first account',
@@ -280,13 +283,13 @@ const I18N = {
     about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
   },
   zh: {
-    nav_accounts: '账号列表', nav_settings: '账号设置',
+    nav_accounts: '账号列表', nav_settings: '通用设置', nav_about: '关于我们',
     side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_accounts: '我的账号', btn_add_open: '添加账号', btn_cancel: '取消', btn_refresh: '刷新',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
     lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA JSON（明文）', ph_sda: '粘贴含 shared_secret 的 JSON，例如 {"shared_secret":"..."}',
-    btn_add: '保存账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「账号设置」里设置对应的 salt）。',
+    btn_add: '保存账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「通用设置」里设置对应的 salt）。',
     h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
@@ -320,7 +323,7 @@ const I18N = {
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请到「账号设置 → 网络代理」检查或检查凭据。',
+    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请到「通用设置 → 网络代理」检查或检查凭据。',
     err_suser: '账号名不能为空', err_bad_resp: '服务器响应无效',
     salt_custom: '已设置自定义 salt（{n} 字符）', salt_derived: '派生默认值（{n} 字符）', salt_unavail: '不可用',
     salt_saved: 'salt 已保存到本地', salt_cleared: '已清除自定义 salt，将根据第一个账号派生默认值',
