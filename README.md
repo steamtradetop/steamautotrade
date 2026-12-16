@@ -1,42 +1,44 @@
-# steamautotrade（openscan）
+# steamautotrade (openscan)
 
-> STEAM 饰品交易开源基座。**只把「登录 / 下单（交易执行）」开源取信**，中心控制器与护城河算法库以二进制制品交付（私有仓 `openscan-core`）。MVP 不收费。
+> Open-source base for Steam item trading. **Only the login / order-execution path is open source to build trust**; the central controller and the moat algorithm crates are delivered as binary artifacts from a private repo. The MVP is free.
 
-## 双仓结构（依赖方向：私有 → 公开）
+[中文说明](README.zh-CN.md)
 
-| 仓 | 可见性 | 内容 |
+## Two-repo structure (dependency direction: private -> public)
+
+| Repo | Visibility | Contents |
 |---|---|---|
-| **本仓** `steamautotrade` | 公开（基座） | `svcbase` 基础框架、`protocol` 协议+trait 契约、`openscan-client` 客户端（登录/扫描/下单）、CF Worker 薄入口骨架、文档、可复现构建脚本 |
-| `openscan-core` | 私有（cnb） | 中心控制器 `openscanapi`、`buysell-core` / `data-filter` / `pricing-engine` 算法库 |
+| **This repo** `steamautotrade` | public (base) | `svcbase` framework, `protocol` schema + trait contracts, `openscan-client` client (login / scan / order placement), Cloudflare Worker thin entry skeleton, docs, reproducible-build script |
+| `steamautotrade78` (openscan-core) | private (CNB) | central controller `openscanapi`, algorithm crates `buysell-core` / `data-filter` / `pricing-engine` |
 
-- 公开仓**完全自包含**：外部可 clone / build / 跑开源部分，不依赖私有仓。
-- 私有仓依赖本仓（Cargo git 依赖），实现 `protocol` 里的 trait，内部 CI 编译出完整版上 Cloudflare。
-- **没有 submodule**。代码各写一次，不重复。
+- The public repo is **fully self-contained**: anyone can clone / build / run the open-source parts without the private repo.
+- The private repo depends on this repo via a Cargo git dependency, implements the traits in `protocol`, and internal CI builds the full version for deployment on Cloudflare.
+- **No submodules.** Each piece of code is written exactly once, never duplicated.
 
-## 铁律
+## Invariants
 
-- **金额单位=分**：全链路 `i64` 分，进系统即换算（`svcbase::yuan_to_fen`），对外才转元。
-- **扫描只在客户端**：CF Worker CPU 计费、无常驻进程，不扫描；Worker 只收上传 / 存 D1 / 算策略 / 派单。
-- **Cookie 留本机**：登录在本机完成，A/B 形态 Cookie 永不上传中心。
-- **取信靠可复现构建**：`scripts/reproducible-build.sh` 输出开源部分源码哈希，外部可核对二进制是否由声明源码编出。
+- **Monetary unit = fen (cents)**: `i64` fen end to end; convert on ingress (`svcbase::yuan_to_fen`), convert to yuan only for display.
+- **Scanning happens only on the client**: Cloudflare Workers bill by CPU time and have no long-running process; the Worker only receives uploads / persists to D1 / computes strategy / dispatches tasks.
+- **Cookies stay local**: login completes on the local machine; account Cookies are never uploaded to the center.
+- **Trust via reproducible builds**: `scripts/reproducible-build.sh` emits source hashes of the open-source parts so anyone can verify that a binary was built from the declared sources.
 
-## 目录
+## Layout
 
 ```
 crates/
-  svcbase/           基础框架（配置/日志/DB 抽象，无业务表）
-  protocol/          对外 JSON / 对内 schema + trait 契约（公私边界）
-  openscan-client/   采集客户端（登录/扫描/下单 M9，公开可审计）
-cf-worker/           Cloudflare Worker 薄入口骨架（register_all 占位）
-docs/                工程文档集（需求/功能/架构/评估/商业模式等）
-data/sqlfile/openscan/  SQL 权威目录（一表一文件）
-scripts/             可复现构建脚本
+  svcbase/           base framework (config / logging / DB abstraction, no business tables)
+  protocol/          external JSON / internal schema + trait contracts (public/private boundary)
+  steam-login/       Steam Cookie login algorithm (traits injected by the private repo)
+  openscan-client/   collection client (login / scan / order placement M9, publicly auditable)
+cf-worker/           Cloudflare Worker thin entry skeleton (register_all placeholder)
+docs/                engineering docs (requirements / features / architecture / evaluation / business model)
+scripts/             reproducible-build script
 ```
 
-## 文档
+## Docs
 
-见 [`docs/README.md`](docs/README.md)。定位 / 范围争议以 `01_需求概述.md` 为唯一基准；系统构成看 `02_功能模型.md`；架构与 crate 切分看 `07_架构设计.md`。
+See [`docs/README.md`](docs/README.md). Scope disputes are settled by `01_需求概述.md`; system composition is in `02_功能模型.md`; architecture and crate split are in `07_架构设计.md`.
 
-## 许可证
+## License
 
-AGPL-3.0-or-later（见 LICENSE）。
+AGPL-3.0-or-later (see LICENSE).

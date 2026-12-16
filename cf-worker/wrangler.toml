@@ -2,7 +2,8 @@ name = "openscan-api"
 main = "src/lib.rs"
 compatibility_date = "2026-12-16"
 
-# D1 / KV 由各部署方自行创建并填 ID（不入库，避免泄露）
+# D1 / KV resources are created by each deployer, who fills in the IDs here.
+# IDs are intentionally not committed to the repo, to avoid leaking them.
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "openscan"

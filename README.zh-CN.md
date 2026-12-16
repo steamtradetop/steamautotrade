@@ -1,0 +1,42 @@
+# steamautotrade（openscan）
+
+> STEAM 饰品交易开源基座。**只把「登录 / 下单（交易执行）」开源取信**，中心控制器与护城河算法库以二进制制品交付（私有仓 `openscan-core`）。MVP 不收费。
+
+## 双仓结构（依赖方向：私有 → 公开）
+
+| 仓 | 可见性 | 内容 |
+|---|---|---|
+| **本仓** `steamautotrade` | 公开（基座） | `svcbase` 基础框架、`protocol` 协议+trait 契约、`openscan-client` 客户端（登录/扫描/下单）、CF Worker 薄入口骨架、文档、可复现构建脚本 |
+| `openscan-core` | 私有（cnb） | 中心控制器 `openscanapi`、`buysell-core` / `data-filter` / `pricing-engine` 算法库 |
+
+- 公开仓**完全自包含**：外部可 clone / build / 跑开源部分，不依赖私有仓。
+- 私有仓依赖本仓（Cargo git 依赖），实现 `protocol` 里的 trait，内部 CI 编译出完整版上 Cloudflare。
+- **没有 submodule**。代码各写一次，不重复。
+
+## 铁律
+
+- **金额单位=分**：全链路 `i64` 分，进系统即换算（`svcbase::yuan_to_fen`），对外才转元。
+- **扫描只在客户端**：CF Worker CPU 计费、无常驻进程，不扫描；Worker 只收上传 / 存 D1 / 算策略 / 派单。
+- **Cookie 留本机**：登录在本机完成，A/B 形态 Cookie 永不上传中心。
+- **取信靠可复现构建**：`scripts/reproducible-build.sh` 输出开源部分源码哈希，外部可核对二进制是否由声明源码编出。
+
+## 目录
+
+```
+crates/
+  svcbase/           基础框架（配置/日志/DB 抽象，无业务表）
+  protocol/          对外 JSON / 对内 schema + trait 契约（公私边界）
+  openscan-client/   采集客户端（登录/扫描/下单 M9，公开可审计）
+cf-worker/           Cloudflare Worker 薄入口骨架（register_all 占位）
+docs/                工程文档集（需求/功能/架构/评估/商业模式等）
+data/sqlfile/openscan/  SQL 权威目录（一表一文件）
+scripts/             可复现构建脚本
+```
+
+## 文档
+
+见 [`docs/README.md`](docs/README.md)。定位 / 范围争议以 `01_需求概述.md` 为唯一基准；系统构成看 `02_功能模型.md`；架构与 crate 切分看 `07_架构设计.md`。
+
+## 许可证
+
+AGPL-3.0-or-later（见 LICENSE）。

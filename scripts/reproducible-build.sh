@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# 可复现构建：公开部分（client / svcbase / protocol / cf 骨架）源码哈希清单。
-# 私有算法库以二进制制品在内部 CI 注入，外部无法验证源码——架构 07 已说明此代价。
+# Reproducible build: hash manifest of the public parts (client / svcbase / protocol / CF skeleton).
+# Private algorithm crates are injected as binary artifacts by internal CI; external parties cannot
+# verify their source -- this trade-off is documented in architecture doc 07.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-echo "== 开源部分源码哈希 =="
+echo "== Source hashes of the open-source parts =="
 find crates cf-worker -type f \( -name '*.rs' -o -name 'Cargo.toml' \) \
   | sort | xargs sha256sum
-echo "== 构建 =="
+echo "== Build =="
 cargo build --release --workspace
-echo "完成。外部可用上面哈希核对二进制是否由声明源码编出。"
+echo "Done. External parties can use the hashes above to verify that the binary matches the declared sources."

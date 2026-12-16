@@ -1,18 +1,21 @@
-//! steam-login【开源】：Steam Cookie 登录算法。
+//! steam-login: open-source Steam Cookie login algorithm.
 //!
-//! 基于用户名 / 密码 / SDA(shared_secret) 登录 Steam，获取新 Cookie。
-//! 参考 steamguard-cli 的公开协议实现——**登录取信，全部开源**。
+//! Logs in to Steam with username / password / SDA (shared_secret) and obtains a fresh Cookie.
+//! Based on the public protocol implementation of steamguard-cli -- the login path is fully
+//! open source so it can be audited.
 //!
-//! ## 公私共用机制（关键）
+//! ## Public/private code sharing (key design)
 //!
-//! 登录算法本身是纯逻辑，不碰任何私有框架。私有耦合被抽成两个 trait：
+//! The login algorithm is pure logic and never touches any private framework. All private
+//! coupling is abstracted into two traits:
 //!
-//! - [`AccountStore`]：账号读写（密码 / SDA / cookie）。公开仓只定义 trait，
-//!   私有仓 openscan-core 实现它接自己的 DB（SteamUserTrade）。
-//! - [`Logger`]：日志输出。私有仓接自己的 MyLogger。
+//! - [`AccountStore`]: credential read/write (password / SDA / cookie). The public repo only
+//!   defines the trait; the private repo implements it against its own DB (SteamUserTrade).
+//! - [`Logger`]: log output. The private repo plugs in its own logger implementation.
 //!
-//! 于是**登录算法只有一份（本仓）**，公开客户端直接用；私有仓通过实现 trait
-//! 复用同一套算法，只是把存储和日志换成自己的。代码不重复、不 submodule。
+//! Result: there is exactly **one copy of the login algorithm (this crate)**. The public
+//! client uses it directly, and the private repo reuses the same algorithm by implementing
+//! the traits and swapping in its own storage/logging. No duplicated code, no submodules.
 
 mod login;
 mod proto;
@@ -24,14 +27,17 @@ pub use sda::decrypt_sda;
 use async_trait::async_trait;
 use serde_json::Value;
 
-/// 账号存储契约——私有仓实现，把登录算法接到自己的数据库。
-/// 公开仓不知道数据存哪、怎么同步，只按这个接口取/存。
+/// Account storage contract. Implemented by the private repo to connect the login
+/// algorithm to its own database. The public repo does not know where or how data is
+/// stored/synced; it only reads and writes through this interface.
 #[async_trait]
 pub trait AccountStore: Send + Sync {
-    /// 按账号名取凭据。返回 (steamid, 密码, SDA base64, 旧 cookie, 行标识)。
+    /// Load credentials by account name.
+    /// Returns (steamid, password, base64 SDA, old cookie, row id).
     async fn load(&self, suser: &str) -> Result<AccountCredential, String>;
 
-    /// 登录成功后写回新 cookie / steamid。row_id 用于定位行；reason 供审计。
+    /// Persist the new cookie / steamid after a successful login.
+    /// `row_id` locates the row; `reason` is for audit trails.
     async fn save_cookie(
         &self,
         row_id: &str,
@@ -41,23 +47,24 @@ pub trait AccountStore: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// 账号凭据（从存储层取出，喂给登录算法）
+/// Account credentials (loaded from the storage layer, fed into the login algorithm).
 #[derive(Debug, Clone)]
 pub struct AccountCredential {
     pub row_id: String,
     pub steamid: String,
     pub password: String,
-    /// SDA 数据（base64，含 shared_secret 等），由 decrypt_sda 解出
+    /// SDA data (base64, contains shared_secret etc.), decoded by `decrypt_sda`.
     pub sda: String,
     pub old_cookie: String,
 }
 
-/// 日志契约——私有仓接自己的日志实现；公开客户端可用自带的 PrintLogger。
+/// Logger contract. The private repo plugs in its own logger; public clients can use
+/// the built-in `PrintLogger`.
 pub trait Logger: Send + Sync {
     fn log(&self, msg: &str);
 }
 
-/// 公开客户端用的默认 logger（打印到 stdout）
+/// Default logger for public clients (prints to stdout).
 pub struct PrintLogger;
 impl Logger for PrintLogger {
     fn log(&self, msg: &str) {
@@ -65,11 +72,11 @@ impl Logger for PrintLogger {
     }
 }
 
-/// 空 logger（不输出）
+/// No-op logger (discards output).
 pub struct NoopLogger;
 impl Logger for NoopLogger {
     fn log(&self, _msg: &str) {}
 }
 
-/// 供 trait 默认实现里引用的 Value 类型再导出（私有仓拼审计字段用）
+/// Re-export of `Value` so private trait implementations can build audit fields.
 pub type JsonValue = Value;

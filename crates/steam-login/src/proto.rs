@@ -1,6 +1,6 @@
-//! Steam Authentication Protobuf 消息定义
+//! Steam Authentication Protobuf message definitions.
 //!
-//! 基于 steamauto 的 protobuf 定义
+//! Based on the protobuf definitions from steamauto.
 
 use prost::Message;
 
@@ -120,7 +120,7 @@ impl From<ESessionPersistence> for i32 {
     }
 }
 
-// 字段顺序严格按照 protobuf 定义：
+// Field order strictly follows the protobuf definition:
 // 1. device_friendly_name
 // 2. account_name
 // 3. encrypted_password
@@ -163,7 +163,7 @@ pub struct CAuthenticationAllowedConfirmation {
     pub associated_message: String,
 }
 
-// 字段顺序严格按照 protobuf 定义：
+// Field order strictly follows the protobuf definition:
 // 1. client_id (uint64)
 // 2. request_id (bytes)
 // 3. interval (float!)
@@ -186,7 +186,7 @@ pub struct CAuthenticationBeginAuthSessionViaCredentialsResponse {
     pub weak_token: String,
 }
 
-// 字段顺序严格按照 protobuf 定义：
+// Field order strictly follows the protobuf definition:
 // 1. client_id (uint64)
 // 2. steamid (fixed64!)
 // 3. code (string)
@@ -217,7 +217,7 @@ pub struct CAuthenticationPollAuthSessionStatusRequest {
     pub request_id: Vec<u8>,
 }
 
-// 字段顺序严格按照 protobuf 定义：
+// Field order strictly follows the protobuf definition:
 // 1. new_client_id (uint64)
 // 2. new_challenge_url (string)
 // 3. refresh_token (string)

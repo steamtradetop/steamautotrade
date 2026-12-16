@@ -1,6 +1,6 @@
-//! Steam Cookie 登录算法【开源】——无状态，存储与日志通过 trait 注入。
-//! 协议流程：RSA 公钥 → 加密密码 → BeginAuth → (2FA) → PollAuth → FinalizeLogin → SetToken → 合并 cookie。
-//! 全部基于 Steam 公开 Web API，代码可审计"没恶意行为"。
+//! Steam Cookie login algorithm (open source) -- stateless; storage and logging are injected via traits.
+//! Flow: RSA public key -> encrypted password -> BeginAuth -> (2FA) -> PollAuth -> FinalizeLogin -> SetToken -> merge cookie.
+//! Everything is based on Steam public Web APIs; the code is auditable (no malicious behavior).
 
 use prost::Message;
 use serde_json::Value;
@@ -12,7 +12,7 @@ use base64::Engine;
 
 const STEAM_API_URL: &str = "https://api.steampowered.com";
 
-/// 登录结果（对外返回，不含敏感 token 值，仅长度用于排查）
+/// Login outcome (returned to callers; contains no sensitive token values, only lengths for diagnostics).
 #[derive(Debug, Clone)]
 pub struct LoginOutcome {
     pub steamid: String,
@@ -21,7 +21,7 @@ pub struct LoginOutcome {
     pub cookie_updated: bool,
 }
 
-/// FinalizeLogin 返回的 transfer 项
+/// A transfer entry returned by FinalizeLogin.
 #[derive(Debug, Clone)]
 pub struct TransferInfo {
     pub url: String,
@@ -36,32 +36,33 @@ pub struct FinalizeLoginResult {
 
 #[derive(Debug)]
 pub enum LoginError {
-    /// 账号不存在 / 缺字段
+    /// Account missing or required fields absent.
     Credential(String),
-    /// SDA 解密失败
+    /// SDA decryption failed.
     Sda(String),
-    /// Steam API 调用失败
+    /// Steam API call failed.
     Api(String),
-    /// 存储层写回失败
+    /// Storage layer write-back failed.
     Store(String),
-    /// 需要邮箱验证码等需人工介入
+    /// Manual intervention required (e.g. email verification code).
     NeedManual(String),
 }
 
 impl std::fmt::Display for LoginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoginError::Credential(m) => write!(f, "凭据错误: {}", m),
-            LoginError::Sda(m) => write!(f, "SDA错误: {}", m),
-            LoginError::Api(m) => write!(f, "API错误: {}", m),
-            LoginError::Store(m) => write!(f, "存储错误: {}", m),
-            LoginError::NeedManual(m) => write!(f, "需人工介入: {}", m),
+            LoginError::Credential(m) => write!(f, "credential error: {}", m),
+            LoginError::Sda(m) => write!(f, "SDA error: {}", m),
+            LoginError::Api(m) => write!(f, "API error: {}", m),
+            LoginError::Store(m) => write!(f, "storage error: {}", m),
+            LoginError::NeedManual(m) => write!(f, "manual action required: {}", m),
         }
     }
 }
 impl std::error::Error for LoginError {}
 
-/// 无状态登录服务。存储与日志由 trait 注入，因此公开仓/私有仓复用同一份算法。
+/// Stateless login service. Storage and logging are injected via traits, so the public
+/// and private repos reuse one single copy of the algorithm.
 pub struct SteamLogin<S: AccountStore, L: Logger> {
     store: Arc<S>,
     logger: Arc<L>,
@@ -77,7 +78,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             .cookie_store(true)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36")
             .build()
-            .expect("构建 HTTP client 失败");
+            .expect("failed to build HTTP client");
         Self { store, logger, client }
     }
 
@@ -85,43 +86,44 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         self.logger.log(msg);
     }
 
-    /// 完整登录流程。输入账号名，从 store 取凭据，成功后写回 cookie。
+    /// Full login flow. Takes an account name, loads credentials from the store,
+    /// and writes back the refreshed cookie on success.
     pub async fn login(&self, suser: &str) -> Result<LoginOutcome, LoginError> {
-        self.log(&format!("=== Steam Cookie 登录: {} ===", suser));
+        self.log(&format!("=== Steam Cookie login: {} ===", suser));
 
-        // 1. 取凭据（存储层注入）
+        // 1. Load credentials (injected storage layer).
         let cred = self.store
             .load(suser)
             .await
             .map_err(LoginError::Credential)?;
         if cred.password.is_empty() {
-            return Err(LoginError::Credential("账号缺少密码".into()));
+            return Err(LoginError::Credential("account missing password".into()));
         }
         if cred.sda.is_empty() {
-            return Err(LoginError::Credential("账号缺少 SDA".into()));
+            return Err(LoginError::Credential("account missing SDA".into()));
         }
 
-        // 2. 解 SDA → shared_secret
+        // 2. Decrypt SDA -> shared_secret.
         let sda = decrypt_sda(&cred.sda, suser).map_err(LoginError::Sda)?;
         let shared_secret = sda
             .get("shared_secret")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| LoginError::Sda("SDA 中缺少 shared_secret".into()))?
+            .ok_or_else(|| LoginError::Sda("SDA missing shared_secret".into()))?
             .to_string();
 
-        // 3. 服务器时间（用于 2FA）
+        // 3. Server time (for 2FA).
         let server_time = self.fetch_steam_server_time().await;
 
-        // 4. RSA 公钥 → 加密密码
+        // 4. RSA public key -> encrypted password.
         let rsa = self.fetch_rsa_params(suser).await?;
         let encrypted_pwd = Self::encrypt_password(&cred.password, &rsa)?;
 
-        // 5. BeginAuth
+        // 5. BeginAuth.
         let session = self
             .begin_auth_session(suser, &encrypted_pwd, rsa.timestamp)
             .await?;
 
-        // 6. 2FA（DeviceCode）
+        // 6. 2FA (DeviceCode).
         if let Some(guard) = session.allowed_confirmations.first() {
             match guard.confirmation_type {
                 x if x == EAuthSessionGuardType::DeviceCode as i32 => {
@@ -132,22 +134,22 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
                         &code,
                         EAuthSessionGuardType::DeviceCode,
                     ).await?;
-                    self.log("2FA 验证码提交成功");
+                    self.log("2FA code submitted successfully");
                 }
                 x if x == EAuthSessionGuardType::EmailCode as i32 => {
-                    return Err(LoginError::NeedManual("需要邮箱验证码".into()));
+                    return Err(LoginError::NeedManual("email verification code required".into()));
                 }
-                _ => self.log("未知验证类型，跳过"),
+                _ => self.log("unknown guard type, skipping"),
             }
         }
 
-        // 7. PollAuth → token
+        // 7. PollAuth -> token.
         let poll = self.poll_auth_status(session.client_id, &session.request_id, 30).await?;
         if poll.access_token.is_empty() || poll.refresh_token.is_empty() {
-            return Err(LoginError::Api("轮询结果缺少 token".into()));
+            return Err(LoginError::Api("polling result missing token".into()));
         }
 
-        // 8. FinalizeLogin（失败则用 access_token 兜底）
+        // 8. FinalizeLogin (fallback to access_token on failure).
         let session_id = Self::new_session_id();
         let new_cookie = match self.finalize_login(&poll.refresh_token, &session_id).await {
             Ok(result) => {
@@ -158,13 +160,13 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
                 Self::merge_cookie(&cred.old_cookie, &sls)
             }
             Err(e) => {
-                self.log(&format!("FinalizeLogin 失败，走兜底: {}", e));
+                self.log(&format!("FinalizeLogin failed, using fallback: {}", e));
                 let sls = format!("{}%7C%7C{}", session.steamid, poll.access_token);
                 Self::merge_cookie(&cred.old_cookie, &sls)
             }
         };
 
-        // 9. 写回 cookie（存储层注入）
+        // 9. Write back the cookie (injected storage layer).
         self.store
             .save_cookie(&cred.row_id, &new_cookie, &session.steamid.to_string(), "steam_cookie_login")
             .await
@@ -178,9 +180,9 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         })
     }
 
-    // ---------- 纯算法 / 协议方法 ----------
+    // ---------- pure algorithm / protocol helpers ----------
 
-    /// TOTP 2FA 验证码（HMAC-SHA1 + Steam 字符表），标准公开算法
+    /// TOTP 2FA code (HMAC-SHA1 + Steam alphabet), standard public algorithm.
     fn generate_one_time_code(shared_secret: &str, server_time: Option<u64>) -> Result<String, LoginError> {
         use hmac::{Hmac, Mac};
         use sha1::Sha1;
@@ -193,10 +195,10 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         });
         let secret = base64::engine::general_purpose::STANDARD
             .decode(shared_secret)
-            .map_err(|e| LoginError::Sda(format!("Base64解码失败: {}", e)))?;
+            .map_err(|e| LoginError::Sda(format!("base64 decode failed: {}", e)))?;
         let time_bytes = (timestamp / 30).to_be_bytes();
         let mut mac = Hmac::<Sha1>::new_from_slice(&secret)
-            .map_err(|e| LoginError::Sda(format!("创建HMAC失败: {}", e)))?;
+            .map_err(|e| LoginError::Sda(format!("failed to create HMAC: {}", e)))?;
         mac.update(&time_bytes);
         let hashed = mac.finalize().into_bytes();
 
@@ -214,7 +216,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             *item = STEAM_CHARS[cp as usize % STEAM_CHARS.len()];
             cp /= STEAM_CHARS.len() as i32;
         }
-        String::from_utf8(code.to_vec()).map_err(|e| LoginError::Sda(format!("验证码编码失败: {}", e)))
+        String::from_utf8(code.to_vec()).map_err(|e| LoginError::Sda(format!("code encoding failed: {}", e)))
     }
 
     fn encode_protobuf<M: Message>(message: &M) -> String {
@@ -228,14 +230,14 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         use num_traits::Num;
         use rsa::{BigUint, Pkcs1v15Encrypt, RsaPublicKey};
         let n = BigUint::from_str_radix(&rsa.publickey_mod, 16)
-            .map_err(|e| LoginError::Api(format!("解析modulus失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("failed to parse modulus: {}", e)))?;
         let e = BigUint::from_str_radix(&rsa.publickey_exp, 16)
-            .map_err(|e| LoginError::Api(format!("解析exponent失败: {}", e)))?;
-        let key = RsaPublicKey::new(n, e).map_err(|e| LoginError::Api(format!("创建公钥失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("failed to parse exponent: {}", e)))?;
+        let key = RsaPublicKey::new(n, e).map_err(|e| LoginError::Api(format!("failed to build public key: {}", e)))?;
         let mut rng = rand::thread_rng();
         let enc = key
             .encrypt(&mut rng, Pkcs1v15Encrypt, password.as_bytes())
-            .map_err(|e| LoginError::Api(format!("加密失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("encryption failed: {}", e)))?;
         Ok(base64::engine::general_purpose::STANDARD.encode(&enc))
     }
 
@@ -245,15 +247,15 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         });
         let url = format!("{}/IAuthenticationService/GetPasswordRSAPublicKey/v1/", STEAM_API_URL);
         let resp = self.client.get(&url).query(&[("input_protobuf_encoded", &data)]).send().await
-            .map_err(|e| LoginError::Api(format!("RSA请求失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("RSA request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult").and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         if eresult != 1 {
-            return Err(LoginError::Api(format!("获取RSA公钥失败: EResult={}", eresult)));
+            return Err(LoginError::Api(format!("failed to get RSA public key: EResult={}", eresult)));
         }
-        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("读取响应失败: {}", e)))?;
+        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
         CAuthenticationGetPasswordRsaPublicKeyResponse::decode(&body[..])
-            .map_err(|e| LoginError::Api(format!("解码响应失败: {}", e)))
+            .map_err(|e| LoginError::Api(format!("failed to decode response: {}", e)))
     }
 
     async fn begin_auth_session(
@@ -277,15 +279,15 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         let url = format!("{}/IAuthenticationService/BeginAuthSessionViaCredentials/v1/", STEAM_API_URL);
         let resp = self.client.post(&url)
             .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
-            .send().await.map_err(|e| LoginError::Api(format!("BeginAuth请求失败: {}", e)))?;
+            .send().await.map_err(|e| LoginError::Api(format!("BeginAuth request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult").and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
-        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("读取响应失败: {}", e)))?;
+        let body = resp.bytes().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
         if eresult != 1 {
-            return Err(LoginError::Api(format!("BeginAuth失败: EResult={}", eresult)));
+            return Err(LoginError::Api(format!("BeginAuth failed: EResult={}", eresult)));
         }
         CAuthenticationBeginAuthSessionViaCredentialsResponse::decode(&body[..])
-            .map_err(|e| LoginError::Api(format!("解码响应失败: {}", e)))
+            .map_err(|e| LoginError::Api(format!("failed to decode response: {}", e)))
     }
 
     async fn update_auth_session(
@@ -305,11 +307,11 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         let url = format!("{}/IAuthenticationService/UpdateAuthSessionWithSteamGuardCode/v1/", STEAM_API_URL);
         let resp = self.client.post(&url)
             .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
-            .send().await.map_err(|e| LoginError::Api(format!("请求失败: {}", e)))?;
+            .send().await.map_err(|e| LoginError::Api(format!("request failed: {}", e)))?;
         let eresult = resp.headers().get("x-eresult")
             .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         if eresult != 1 && eresult != 29 {
-            return Err(LoginError::Api(format!("UpdateAuth失败: EResult={}", eresult)));
+            return Err(LoginError::Api(format!("UpdateAuth failed: EResult={}", eresult)));
         }
         Ok(())
     }
@@ -330,17 +332,17 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             let resp = self.client.post(&url)
                 .multipart(reqwest::multipart::Form::new().text("input_protobuf_encoded", data))
                 .send().await
-                .map_err(|e| LoginError::Api(format!("请求失败: {}", e)))?;
+                .map_err(|e| LoginError::Api(format!("request failed: {}", e)))?;
             let body = resp.bytes().await
-                .map_err(|e| LoginError::Api(format!("读取响应失败: {}", e)))?;
+                .map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
             let result = CAuthenticationPollAuthSessionStatusResponse::decode(&body[..])
-                .map_err(|e| LoginError::Api(format!("解码失败: {}", e)))?;
+                .map_err(|e| LoginError::Api(format!("decode failed: {}", e)))?;
             if !result.refresh_token.is_empty() || !result.access_token.is_empty() {
                 return Ok(result);
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        Err(LoginError::Api("轮询超时".into()))
+        Err(LoginError::Api("polling timed out".into()))
     }
 
     async fn finalize_login(&self, refresh_token: &str, session_id: &str) -> Result<FinalizeLoginResult, LoginError> {
@@ -351,10 +353,10 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             ("redir", "https://steamcommunity.com/login/home/?goto="),
         ];
         let resp = self.client.post(url).form(&params).send().await
-            .map_err(|e| LoginError::Api(format!("FinalizeLogin请求失败: {}", e)))?;
-        let body = resp.text().await.map_err(|e| LoginError::Api(format!("读取响应失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("FinalizeLogin request failed: {}", e)))?;
+        let body = resp.text().await.map_err(|e| LoginError::Api(format!("failed to read response: {}", e)))?;
         let json: Value = serde_json::from_str(&body)
-            .map_err(|e| LoginError::Api(format!("解析JSON失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("failed to parse JSON: {}", e)))?;
         let mut transfer_info = Vec::new();
         if let Some(transfers) = json.get("transfer_info").and_then(|v| v.as_array()) {
             for item in transfers {
@@ -378,7 +380,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
             ("nonce", nonce.to_string()),
         ];
         self.client.post(url).form(&params).send().await
-            .map_err(|e| LoginError::Api(format!("SetToken失败: {}", e)))?;
+            .map_err(|e| LoginError::Api(format!("SetToken failed: {}", e)))?;
         Ok(())
     }
 
@@ -400,7 +402,7 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         (0..24).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
     }
 
-    /// 合并旧 cookie，替换 steam_login_secure
+    /// Merge old cookie and replace steam_login_secure.
     fn merge_cookie(old_cookie: &str, new_steam_login_secure: &str) -> String {
         let mut cookies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         for part in old_cookie.split(';') {
@@ -421,7 +423,7 @@ mod tests {
 
     #[test]
     fn merge_cookie_replaces_login_secure() {
-        // merge_cookie 是关联函数，借一个满足 bound 的 dummy 类型调用
+        // merge_cookie is an associated function; call it via a dummy type satisfying the bounds.
         struct DummyStore;
         #[async_trait::async_trait]
         impl AccountStore for DummyStore {
