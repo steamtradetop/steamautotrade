@@ -160,10 +160,11 @@ const I18N = {
     h_proxy: 'Network proxy', lbl_proxy: 'Proxy URL', ph_proxy: 'e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080',
     proxy_auto: 'Auto detect', proxy_manual: 'Manual', proxy_off: 'Off (direct)',
     btn_proxy_detect: 'Re-scan', btn_proxy_save: 'Save proxy', btn_proxy_use_detected: 'Use detected', btn_proxy_clear: 'Clear proxy',
-    note_proxy: 'Auto detect checks environment variables, the Windows system proxy and common local ports (Clash / V2Ray / Shadowsocks), then uses the first working one. Manual saves your own URL in Steamtop.db; Off forces a direct connection. Nothing is uploaded.',
+    note_proxy: 'Auto detect checks environment variables, the Windows system proxy and common local ports (Clash / V2Ray / Shadowsocks). It prefers the proxy from your last successful login while it is still reachable, so switching proxies is picked up automatically next time. Manual saves your own URL in Steamtop.db; Off forces a direct connection. Nothing is uploaded.',
     proxy_saved: 'proxy saved locally', proxy_cleared: 'proxy cleared; using system/env proxy or direct',
     proxy_mode_saved: 'proxy settings saved locally', proxy_use: 'use this',
     proxy_active: 'Active proxy: {url}', proxy_active_system: 'Active: system / environment proxy, or direct if none is set',
+    proxy_last: 'Last successful proxy (preferred while reachable): {url}',
     proxy_active_off: 'Active: direct connection (proxy disabled)',
     proxy_detected: 'Detected proxies:', proxy_none: 'No proxy detected. You can still enter one manually.',
     proxy_src_env: 'environment', proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
@@ -196,10 +197,11 @@ const I18N = {
     h_proxy: '网络代理', lbl_proxy: '代理地址', ph_proxy: '例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
     proxy_auto: '自动检测', proxy_manual: '手动指定', proxy_off: '关闭（直连）',
     btn_proxy_detect: '重新检测', btn_proxy_save: '保存代理', btn_proxy_use_detected: '使用检测到的', btn_proxy_clear: '清除代理',
-    note_proxy: '自动检测会检查环境变量、Windows 系统代理以及常见本地端口（Clash / V2Ray / Shadowsocks），并使用第一个可用的代理。手动模式把你填的地址存进 Steamtop.db；关闭模式强制直连。所有设置只存本机，不上传。',
+    note_proxy: '自动检测会检查环境变量、Windows 系统代理以及常见本地端口（Clash / V2Ray / Shadowsocks）。只要上次登录成功的代理还通，就继续优先用它；你换了代理后，下次登录会自动改用新检测到的。手动模式把你填的地址存进 Steamtop.db；关闭模式强制直连。所有设置只存本机，不上传。',
     proxy_saved: '代理已保存到本地', proxy_cleared: '代理已清除，将走系统代理或直连',
     proxy_mode_saved: '代理设置已保存到本地', proxy_use: '使用这个',
     proxy_active: '当前生效代理：{url}', proxy_active_system: '当前：系统 / 环境变量代理，若无则直连',
+    proxy_last: '上次登录成功的代理（还可用时优先）：{url}',
     proxy_active_off: '当前：直连（已关闭代理）',
     proxy_detected: '检测到的代理：', proxy_none: '未检测到代理，你仍可以手动填写。',
     proxy_src_env: '环境变量', proxy_src_system: 'Windows 系统代理', proxy_src_local: '本地代理',
@@ -442,7 +444,10 @@ function renderProxyStatus() {
       '<span class="use" data-url="' + escapeHtml(c.url) + '">' + t('proxy_use') + '</span></div>';
   }).join('');
 
-  $('proxy-status').innerHTML = '<div>' + active + '</div><div style="margin-top:6px">' + t('proxy_detected') + '</div>' +
+  const lastLine = s.last_working
+    ? '<div style="margin-top:4px">' + t('proxy_last', { url: escapeHtml(s.last_working) }) + '</div>' : '';
+  $('proxy-status').innerHTML = '<div>' + active + '</div>' + lastLine +
+    '<div style="margin-top:6px">' + t('proxy_detected') + '</div>' +
     (items || '<div>' + t('proxy_none') + '</div>');
   $('proxy-status').querySelectorAll('.use').forEach(el => {
     el.onclick = () => saveProxy(el.getAttribute('data-url'), 'manual');

@@ -86,8 +86,10 @@ proxy, and common local ports (Clash / Mihomo 7890/7897, Shadowsocks 1080, V2Ray
 Privoxy/Squid...), then uses the first working proxy. **Manual** uses the URL you enter, e.g.
 `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`. **Off (direct)** ignores every proxy.
 The mode and URL are saved locally in `Steamtop.db`; the detection panel shows what was found and
-lets you adopt any candidate with one click. A login that fails at the RSA step with a network
-error almost always needs a proxy. The production system likewise logs in through proxies.
+lets you adopt any candidate with one click. In auto mode, the proxy from the last successful login
+is preferred while it is still reachable — when you switch proxies, the next login automatically
+picks up the new one. A login that fails at the RSA step with a network error almost always needs a
+proxy. The production system likewise logs in through proxies.
 
 > Advanced: `--port` picks a port (default 8080; auto-increments if taken), `--db` picks the
 > SQLite path. Neither is needed for normal use.

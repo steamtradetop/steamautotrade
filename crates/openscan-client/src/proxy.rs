@@ -3,8 +3,9 @@
 //! The login algorithm itself only accepts an optional proxy URL; deciding *which* proxy
 //! to use is a local-client concern, so it lives here. Three modes are supported:
 //!
-//! - `auto` (default): detect environment variables, the Windows system proxy and common
-//!   local proxy ports (Clash / V2Ray / Shadowsocks). Use the first working candidate.
+//! - `auto` (default): prefer the last proxy that produced a successful login (if it is
+//!   still reachable), otherwise detect environment variables, the Windows system proxy
+//!   and common local proxy ports (Clash / V2Ray / Shadowsocks). Use the first working candidate.
 //! - `manual`: use the proxy URL the user saved in SQLite.
 //! - `off`: ignore all proxies and connect directly.
 //!
@@ -24,6 +25,8 @@ use crate::store::LocalAccountStore;
 pub const PROXY_MODE_KEY: &str = "proxy_mode";
 /// Config key for the user-supplied proxy URL (kept from the first proxy release).
 pub const PROXY_URL_KEY: &str = "network_proxy";
+/// Config key for the proxy that last completed a login successfully.
+pub const PROXY_LAST_WORKING_KEY: &str = "proxy_last_working";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(450);
 
@@ -75,6 +78,8 @@ pub struct ProxyView {
     pub recommended: String,
     /// Proxy that will actually be used for login; empty means system/env or direct.
     pub active: String,
+    /// Proxy from the last successful login, preferred by auto mode while still reachable.
+    pub last_working: String,
 }
 
 /// Resolved choice passed to the login algorithm.
@@ -112,6 +117,30 @@ pub fn saved_url(store: &LocalAccountStore) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
+}
+
+/// Read the proxy that last completed a login successfully.
+pub fn last_working(store: &LocalAccountStore) -> String {
+    store
+        .get_config(PROXY_LAST_WORKING_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Remember which proxy worked, or clear it when proxying was disabled / not explicit.
+/// Called only after a successful login, so a dead proxy is never promoted to "last working".
+pub fn remember_success(store: &LocalAccountStore, resolved: &ResolvedProxy) {
+    match resolved {
+        ResolvedProxy::Use(url) => {
+            let _ = store.set_config(PROXY_LAST_WORKING_KEY, url);
+        }
+        ResolvedProxy::System | ResolvedProxy::Direct => {
+            let _ = store.remove_config(PROXY_LAST_WORKING_KEY);
+        }
+    }
 }
 
 /// Basic validation at save time; the HTTP client validates again when it is built.
@@ -274,6 +303,44 @@ async fn probe_socks5(addr: SocketAddr) -> bool {
     }
 }
 
+/// Extract (scheme, host, port) from a saved proxy URL, ignoring credentials in the URL.
+fn proxy_target(url: &str) -> Option<(String, String, u16)> {
+    let lower = url.to_ascii_lowercase();
+    let (scheme, rest) = lower.split_once("://")?;
+    if !matches!(scheme, "http" | "https" | "socks5" | "socks5h") {
+        return None;
+    }
+    let authority = rest.split('/').next()?.rsplit('@').next()?;
+    let (host, port) = authority.rsplit_once(':')?;
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme.to_string(), host.to_string(), port.parse().ok()?))
+}
+
+/// Check whether a previously working proxy is still reachable. Uses the same short
+/// protocol handshake as local-port detection, so a switched-off proxy is detected fast.
+async fn verify_proxy_url(url: &str) -> bool {
+    let Some((scheme, host, port)) = proxy_target(url) else {
+        return false;
+    };
+    let addrs = match timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await {
+        Ok(Ok(iter)) => iter.collect::<Vec<_>>(),
+        _ => return false,
+    };
+    for addr in addrs.into_iter().take(3) {
+        let ok = if scheme.starts_with("socks5") {
+            probe_socks5(addr).await
+        } else {
+            probe_http(addr).await
+        };
+        if ok {
+            return true;
+        }
+    }
+    false
+}
+
 async fn probe(port: u16, first: &str, second: &str) -> Option<(String, String)> {
     let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
     for scheme in [first, second] {
@@ -321,15 +388,23 @@ pub async fn detect() -> Vec<ProxyCandidate> {
 pub async fn view(store: &LocalAccountStore) -> ProxyView {
     let mode = load_mode(store);
     let proxy = saved_url(store);
+    let last = last_working(store);
     let detected = detect().await;
     let recommended = detected.first().map(|c| c.url.clone()).unwrap_or_default();
+
+    // Auto mode prefers a still-reachable proxy from the last successful login.
+    let auto_choice = if !last.is_empty() && verify_proxy_url(&last).await {
+        last.clone()
+    } else {
+        recommended.clone()
+    };
 
     let active = match mode {
         ProxyMode::Off => String::new(),
         ProxyMode::Manual => {
-            if proxy.is_empty() { recommended.clone() } else { proxy.clone() }
+            if proxy.is_empty() { auto_choice.clone() } else { proxy.clone() }
         }
-        ProxyMode::Auto => recommended.clone(),
+        ProxyMode::Auto => auto_choice,
     };
 
     ProxyView {
@@ -338,7 +413,22 @@ pub async fn view(store: &LocalAccountStore) -> ProxyView {
         detected,
         recommended,
         active,
+        last_working: last,
     }
+}
+
+/// Auto selection: keep the last proxy that worked while it is still reachable,
+/// otherwise re-scan and take the first available candidate.
+async fn auto_choice(store: &LocalAccountStore) -> ResolvedProxy {
+    let last = last_working(store);
+    if !last.is_empty() && verify_proxy_url(&last).await {
+        return ResolvedProxy::Use(last);
+    }
+    detect()
+        .await
+        .first()
+        .map(|c| ResolvedProxy::Use(c.url.clone()))
+        .unwrap_or(ResolvedProxy::System)
 }
 
 /// Decide what the login algorithm should use, based on the saved mode.
@@ -349,22 +439,12 @@ pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
             let url = saved_url(store);
             if url.is_empty() {
                 // Manual mode with no URL behaves like auto rather than silently failing.
-                let detected = detect().await;
-                detected
-                    .first()
-                    .map(|c| ResolvedProxy::Use(c.url.clone()))
-                    .unwrap_or(ResolvedProxy::System)
+                auto_choice(store).await
             } else {
                 ResolvedProxy::Use(url)
             }
         }
-        ProxyMode::Auto => {
-            let detected = detect().await;
-            detected
-                .first()
-                .map(|c| ResolvedProxy::Use(c.url.clone()))
-                .unwrap_or(ResolvedProxy::System)
-        }
+        ProxyMode::Auto => auto_choice(store).await,
     }
 }
 
@@ -386,5 +466,18 @@ mod tests {
         assert!(validate_url("socks5://127.0.0.1:1080").is_ok());
         assert!(validate_url("127.0.0.1:7890").is_err());
         assert!(validate_url("http://").is_err());
+    }
+
+    #[test]
+    fn parse_proxy_target_ignores_credentials() {
+        assert_eq!(
+            proxy_target("http://user:pass@127.0.0.1:7890"),
+            Some(("http".into(), "127.0.0.1".into(), 7890))
+        );
+        assert_eq!(
+            proxy_target("socks5://proxy.example.com:1080"),
+            Some(("socks5".into(), "proxy.example.com".into(), 1080))
+        );
+        assert_eq!(proxy_target("ftp://127.0.0.1:21"), None);
     }
 }

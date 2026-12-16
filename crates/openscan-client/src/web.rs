@@ -193,6 +193,13 @@ async fn login_account(
     };
     match login.login(&suser).await {
         Ok(outcome) => {
+            // Only a successful login promotes the chosen proxy to "last working".
+            proxy::remember_success(&st.store, &resolved);
+            let proxy_used = match &resolved {
+                ResolvedProxy::Use(url) => url.clone(),
+                ResolvedProxy::System => "system/env".to_string(),
+                ResolvedProxy::Direct => "direct".to_string(),
+            };
             let body = serde_json::json!({
                 "ok": true,
                 "message": "login successful, cookie saved locally",
@@ -200,6 +207,7 @@ async fn login_account(
                 "access_token_len": outcome.access_token_len,
                 "refresh_token_len": outcome.refresh_token_len,
                 "cookie_updated": outcome.cookie_updated,
+                "proxy_used": proxy_used,
             });
             Json(body).into_response()
         }
