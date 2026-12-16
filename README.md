@@ -80,7 +80,8 @@ compiler flags, not the host platform.
 **Self-update:** the Settings page has **Check for updates**. Every release carries a new tag
 (`v0.1.1`, `v0.1.2`, ...); the client compares its compiled version with the latest GitHub release
 tag, so "latest" is unambiguous. **Update now & restart** downloads the new EXE, verifies its
-SHA256 against the release metadata, replaces the running file and restarts automatically.
+SHA256 against the `Steamtop.exe.sha256` file published in the same release, replaces the running
+file and restarts automatically. No GitHub API is used, so the check is not rate-limited.
 
 **SDA salt (private, local only).** The salt used to decrypt SDA is never bundled with this
 open-source client. In the UI you can set your own salt (saved in `Steamtop.db`, never uploaded).

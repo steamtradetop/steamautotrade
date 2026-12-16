@@ -14,7 +14,8 @@ cargo build --release -p openscan-client --bin Steamtop --target x86_64-pc-windo
 echo "== Stage dist =="
 mkdir -p dist
 cp target/x86_64-pc-windows-gnu/release/Steamtop.exe dist/Steamtop.exe
+sha256sum dist/Steamtop.exe | cut -d' ' -f1 > dist/Steamtop.exe.sha256
 
-echo "Done: dist/Steamtop.exe"
+echo "Done: dist/Steamtop.exe (+ dist/Steamtop.exe.sha256 for self-update verification)"
 echo "Copy it to a Windows machine and double-click. It opens http://127.0.0.1:8080 in the browser."
 echo "Steamtop.db is created next to the exe on first run; no setup, no env vars, no command line."

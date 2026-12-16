@@ -2,18 +2,22 @@
 //!
 //! "Latest version" is defined by the GitHub release tag (e.g. `v0.1.2`). Each build is
 //! published under a new tag, and the client compares that tag with its own compiled
-//! version (`CARGO_PKG_VERSION`). The published EXE's SHA256 is still verified after
-//! download so a corrupted or tampered asset is never installed.
+//! version (`CARGO_PKG_VERSION`).
+//!
+//! No GitHub API is used (unauthenticated API is rate-limited): the client follows the
+//! `/releases/latest` redirect to read the tag, then downloads `Steamtop.exe.sha256`
+//! from the same release to verify the EXE before replacing the running file.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const RELEASES_API: &str = "https://api.github.com/repos/steamtradetop/steamautotrade/releases/latest";
+const LATEST_URL: &str = "https://github.com/steamtradetop/steamautotrade/releases/latest";
+const DOWNLOAD_BASE: &str = "https://github.com/steamtradetop/steamautotrade/releases/download";
 const ASSET_NAME: &str = "Steamtop.exe";
+const CHECKSUM_NAME: &str = "Steamtop.exe.sha256";
 
 /// Result of an update check, shown in the Settings page.
 #[derive(Debug, Clone, Serialize)]
@@ -69,72 +73,77 @@ fn is_newer(local: &str, remote: &str) -> bool {
     false
 }
 
-/// Fetch the latest release tag and its `Steamtop.exe` asset metadata.
-async fn remote_asset(client: &reqwest::Client) -> Result<(String, String, String, String, u64), String> {
+/// Resolve the latest release tag via the `/releases/latest` redirect, then build the
+/// asset URLs from that tag. No API call, no rate limit.
+async fn remote_release(client: &reqwest::Client) -> Result<(String, String, String), String> {
     let response = client
-        .get(RELEASES_API)
+        .get(LATEST_URL)
         .send()
         .await
         .map_err(|e| format!("cannot reach GitHub releases: {}", e))?;
     if !response.status().is_success() {
         return Err(format!("GitHub releases returned HTTP {}", response.status()));
     }
-    let json: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("invalid GitHub response: {}", e))?;
-    let tag = json
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "GitHub response has no tag_name".to_string())?
+    let final_url = response.url().to_string();
+    let tag = final_url
+        .rsplit("/tag/")
+        .next()
+        .ok_or_else(|| format!("unexpected latest-release URL: {}", final_url))?
+        .trim_end_matches('/')
         .to_string();
-    let assets = json
-        .get("assets")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "GitHub response has no assets".to_string())?;
-    let asset = assets
-        .iter()
-        .find(|a| a.get("name").and_then(|v| v.as_str()) == Some(ASSET_NAME))
-        .ok_or_else(|| format!("latest release has no {} asset", ASSET_NAME))?;
-    let digest = asset
-        .get("digest")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "release asset has no sha256 digest".to_string())?;
-    let remote_sha = digest
-        .strip_prefix("sha256:")
-        .ok_or_else(|| format!("unexpected digest format: {}", digest))?
-        .to_string();
-    if remote_sha.len() != 64 {
-        return Err(format!("invalid sha256 digest length: {}", remote_sha.len()));
+    if tag.is_empty() || !tag.starts_with('v') {
+        return Err(format!("unexpected release tag: {}", tag));
     }
-    let url = asset
-        .get("browser_download_url")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "release asset has no download URL".to_string())?
-        .to_string();
-    let updated_at = asset
-        .get("updated_at")
-        .and_then(|v| v.as_str())
+    let exe_url = format!("{}/{}/{}", DOWNLOAD_BASE, tag, ASSET_NAME);
+    let checksum_url = format!("{}/{}/{}", DOWNLOAD_BASE, tag, CHECKSUM_NAME);
+    Ok((tag, exe_url, checksum_url))
+}
+
+/// Read and validate the published checksum file.
+async fn published_sha256(client: &reqwest::Client, checksum_url: &str) -> Result<String, String> {
+    let response = client
+        .get(checksum_url)
+        .send()
+        .await
+        .map_err(|e| format!("cannot download checksum file: {}", e))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "release is missing {} (HTTP {})",
+            CHECKSUM_NAME,
+            response.status()
+        ));
+    }
+    let text = response
+        .text()
+        .await
+        .map_err(|e| format!("cannot read checksum file: {}", e))?;
+    let hash = text
+        .split_whitespace()
+        .next()
         .unwrap_or("")
+        .trim_start_matches("sha256:")
         .to_string();
-    let size = asset.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-    Ok((tag, remote_sha, url, updated_at, size))
+    if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("invalid published checksum: {}", hash));
+    }
+    Ok(hash)
 }
 
 /// Compare the compiled version with the latest GitHub release tag.
 pub async fn check() -> Result<UpdateInfo, String> {
     let client = http_client()?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let (tag, remote_sha, url, updated_at, size) = remote_asset(&client).await?;
+    let (tag, exe_url, checksum_url) = remote_release(&client).await?;
+    let sha = published_sha256(&client, &checksum_url).await?;
     let available = is_newer(&local_version, &tag);
     Ok(UpdateInfo {
         available,
         local_version,
         remote_version: tag,
-        remote_url: url,
-        remote_sha256: remote_sha,
-        updated_at,
-        asset_size: size,
+        remote_url: exe_url,
+        remote_sha256: sha,
+        updated_at: String::new(),
+        asset_size: 0,
         reason: if available {
             "a newer release tag is published".into()
         } else {
@@ -151,10 +160,11 @@ pub async fn check() -> Result<UpdateInfo, String> {
 pub async fn install() -> Result<String, String> {
     let client = http_client()?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let (tag, remote_sha, url, _, _) = remote_asset(&client).await?;
+    let (tag, exe_url, checksum_url) = remote_release(&client).await?;
     if !is_newer(&local_version, &tag) {
         return Err(format!("already running {} (latest is {})", local_version, tag));
     }
+    let expected = published_sha256(&client, &checksum_url).await?;
 
     let exe = current_exe()?;
     let dir = exe.parent().ok_or_else(|| "cannot find exe directory".to_string())?;
@@ -162,7 +172,7 @@ pub async fn install() -> Result<String, String> {
     let old_path = dir.join("Steamtop.old.exe");
 
     let response = client
-        .get(&url)
+        .get(&exe_url)
         .send()
         .await
         .map_err(|e| format!("download failed: {}", e))?;
@@ -176,16 +186,15 @@ pub async fn install() -> Result<String, String> {
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let got = hex::encode(hasher.finalize());
-    if got != remote_sha {
+    if got != expected {
         return Err(format!(
             "downloaded file hash mismatch (expected {}, got {})",
-            &remote_sha[..12], &got[..12]
+            &expected[..12], &got[..12]
         ));
     }
     std::fs::write(&new_path, &bytes)
         .map_err(|e| format!("cannot write update file: {}", e))?;
 
-    // Remove a stale backup from a previous failed attempt.
     let _ = std::fs::remove_file(&old_path);
     std::fs::rename(&exe, &old_path)
         .map_err(|e| format!("cannot rename running EXE (close other Steamtop windows?): {}", e))?;
