@@ -3,6 +3,7 @@ members = [
     "crates/svcbase",
     "crates/protocol",
     "crates/openscan-client",
+    "crates/steam-login",
 ]
 resolver = "2"
 
