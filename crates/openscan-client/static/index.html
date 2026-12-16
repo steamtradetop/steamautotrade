@@ -9,7 +9,7 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
   .app { display:flex; min-height:100vh; }
-  .sidebar { width:215px; flex:0 0 215px; background:#0d1117; border-right:1px solid var(--line);
+  .sidebar { width:190px; flex:0 0 190px; background:#0d1117; border-right:1px solid var(--line);
              padding:20px 12px; position:sticky; top:0; height:100vh; display:flex; flex-direction:column; }
   .brand { font-size:18px; font-weight:700; color:var(--acc); padding:0 10px 20px; letter-spacing:.02em; }
   .nav-item { display:block; width:100%; text-align:left; background:transparent; color:var(--mut);
@@ -24,6 +24,9 @@
   .sub { color:var(--mut); margin:5px 0 0; font-size:12px; }
   .page[hidden] { display:none; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  .card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
+  .card-head h2 { margin:0; }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
   input { background:#0d1117; border:1px solid var(--line); color:var(--fg); border-radius:6px; padding:8px 10px; min-width:180px; font-size:13px; }
@@ -44,10 +47,10 @@
   .pill.off { background:rgba(139,148,158,.15); color:var(--mut); }
   .msg { margin-top:10px; font-size:13px; min-height:18px; }
   .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
-  .empty { color:var(--mut); padding:18px 8px; text-align:center; }
+  .empty { color:var(--mut); padding:22px 8px; text-align:center; }
   .note { color:var(--mut); font-size:12px; margin-top:8px; }
   code { background:#0d1117; padding:1px 5px; border-radius:4px; }
-  .codepop { position:absolute; z-index:10; background:#0d1117; border:1px solid var(--acc); border-radius:10px;
+  .codepop { position:absolute; z-index:60; background:#0d1117; border:1px solid var(--acc); border-radius:10px;
              padding:14px 18px; box-shadow:0 8px 24px rgba(0,0,0,.5); text-align:center; min-width:190px; }
   .codepop .big { font:700 34px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:4px; color:var(--fg); cursor:pointer; }
   .codepop .big:hover { color:var(--acc); }
@@ -67,11 +70,20 @@
   .proxy-status .use:hover { text-decoration:underline; }
   .about p { margin:0 0 10px; color:var(--mut); font-size:13px; }
   .about b { color:var(--fg); }
+  .modal-mask { position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:50;
+                display:flex; align-items:center; justify-content:center; padding:16px; }
+  .modal-mask[hidden] { display:none; }
+  .modal { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:20px;
+           width:min(580px, 100%); box-shadow:0 16px 48px rgba(0,0,0,.6); }
+  .modal h2 { color:var(--fg); font-size:16px; margin:0 0 14px; text-transform:none; letter-spacing:0; }
+  .modal .row > label { flex:1 1 220px; }
+  .modal .row > label:nth-child(3) { flex:1 1 100%; }
+  .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   @media (max-width:760px) {
     .app { flex-direction:column; }
     .sidebar { width:100%; flex:none; height:auto; position:static; padding:12px; }
     .brand { padding-bottom:10px; }
-    .sidebar nav { display:flex; gap:6px; overflow-x:auto; }
+    .sidebar nav { display:flex; gap:6px; }
     .nav-item { width:auto; white-space:nowrap; margin:0; }
     .side-foot { display:none; }
     .main { padding:18px 14px 50px; }
@@ -84,9 +96,7 @@
     <div class="brand">Steamtop</div>
     <nav>
       <button class="nav-item active" data-page="accounts" data-i18n="nav_accounts"></button>
-      <button class="nav-item" data-page="proxy" data-i18n="nav_proxy"></button>
-      <button class="nav-item" data-page="salt" data-i18n="nav_salt"></button>
-      <button class="nav-item" data-page="about" data-i18n="nav_about"></button>
+      <button class="nav-item" data-page="settings" data-i18n="nav_settings"></button>
     </nav>
     <div class="side-foot" data-i18n="side_foot"></div>
   </aside>
@@ -105,26 +115,13 @@
 
     <section id="page-accounts" class="page">
       <div class="card">
-        <h2 data-i18n="h_add"></h2>
-        <div class="row">
-          <label><span data-i18n="lbl_suser"></span>
-            <input id="in-suser" data-ph="ph_suser" autocomplete="off" />
-          </label>
-          <label><span data-i18n="lbl_pwd"></span>
-            <input id="in-pwd" type="password" data-ph="ph_pwd" autocomplete="off" />
-          </label>
-          <label><span data-i18n="lbl_sda"></span>
-            <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
-          </label>
-          <button id="btn-add" data-i18n="btn_add"></button>
+        <div class="card-head">
+          <h2 data-i18n="h_accounts"></h2>
+          <div class="toolbar">
+            <button id="btn-add-open" data-i18n="btn_add_open"></button>
+            <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
+          </div>
         </div>
-        <div class="note" data-i18n="note_add"></div>
-        <div id="add-msg" class="msg"></div>
-      </div>
-
-      <div class="card">
-        <h2 data-i18n="h_accounts"></h2>
-        <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
         <table id="tbl">
           <thead>
             <tr>
@@ -136,11 +133,10 @@
         </table>
         <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
       </div>
-
       <div id="login-msg" class="msg"></div>
     </section>
 
-    <section id="page-proxy" class="page" hidden>
+    <section id="page-settings" class="page" hidden>
       <div class="card">
         <h2 data-i18n="h_proxy"></h2>
         <div class="row">
@@ -163,9 +159,7 @@
         <div id="proxy-status" class="proxy-status"></div>
         <div id="proxy-msg" class="msg"></div>
       </div>
-    </section>
 
-    <section id="page-salt" class="page" hidden>
       <div class="card">
         <h2 data-i18n="h_salt"></h2>
         <div class="row">
@@ -181,10 +175,8 @@
         </div>
         <div id="salt-msg" class="msg"></div>
       </div>
-    </section>
 
-    <section id="page-about" class="page about" hidden>
-      <div class="card">
+      <div class="card about">
         <h2 data-i18n="h_about"></h2>
         <p data-i18n="about_1"></p>
         <p data-i18n="about_2"></p>
@@ -195,18 +187,42 @@
   </main>
 </div>
 
+<div id="add-modal" class="modal-mask" hidden>
+  <div class="modal">
+    <h2 data-i18n="h_add"></h2>
+    <div class="row">
+      <label><span data-i18n="lbl_suser"></span>
+        <input id="in-suser" data-ph="ph_suser" autocomplete="off" />
+      </label>
+      <label><span data-i18n="lbl_pwd"></span>
+        <input id="in-pwd" type="password" data-ph="ph_pwd" autocomplete="off" />
+      </label>
+      <label><span data-i18n="lbl_sda"></span>
+        <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
+      </label>
+    </div>
+    <div class="note" data-i18n="note_add"></div>
+    <div id="add-msg" class="msg"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="btn-add-cancel" data-i18n="btn_cancel"></button>
+      <button id="btn-add" data-i18n="btn_add"></button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
 
 const I18N = {
   en: {
-    nav_accounts: 'Accounts', nav_proxy: 'Network proxy', nav_salt: 'SDA salt', nav_about: 'About',
+    nav_accounts: 'Accounts', nav_settings: 'Settings',
     side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
+    h_accounts: 'My accounts', btn_add_open: 'Add account', btn_cancel: 'Cancel', btn_refresh: 'Refresh',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
     lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA JSON (plaintext)', ph_sda: 'paste the JSON containing shared_secret, e.g. {"shared_secret":"..."}',
-    btn_add: 'Add account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt on the SDA salt page).',
+    btn_add: 'Save account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt in Settings).',
     h_salt: 'SDA salt (private, local only)', lbl_salt: 'Your SDA salt (optional)', ph_salt: 'only fill to override the active default',
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
@@ -223,9 +239,8 @@ const I18N = {
     proxy_detected: 'Detected proxies:', proxy_none: 'No proxy detected. You can still enter one manually.',
     proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
     err_manual_proxy: 'Enter a proxy URL first, or click "Use detected"',
-    h_accounts: 'Account list', btn_refresh: 'Refresh',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
-    empty: 'No accounts yet. Add one above to get started.',
+    empty: 'No accounts yet. Click "Add account" to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
     login: 'Login', del: 'Delete', code: '2FA code',
     code_fail: 'Could not get code (check SDA / salt)', code_hint: 'refreshes every 30s',
@@ -233,7 +248,7 @@ const I18N = {
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, check the Network proxy page or the credentials.',
+    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, check Settings → Network proxy or the credentials.',
     err_suser: 'Account name is required', err_bad_resp: 'invalid server response',
     salt_custom: 'custom salt set ({n} chars)', salt_derived: 'derived default ({n} chars)', salt_unavail: 'unavailable',
     salt_saved: 'salt saved locally', salt_cleared: 'custom salt cleared; will derive a default from the first account',
@@ -245,12 +260,13 @@ const I18N = {
     about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
   },
   zh: {
-    nav_accounts: '账号管理', nav_proxy: '网络代理', nav_salt: 'SDA 加密', nav_about: '关于',
+    nav_accounts: '账号列表', nav_settings: '账号设置',
     side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
+    h_accounts: '我的账号', btn_add_open: '添加账号', btn_cancel: '取消', btn_refresh: '刷新',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
     lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA JSON（明文）', ph_sda: '粘贴含 shared_secret 的 JSON，例如 {"shared_secret":"..."}',
-    btn_add: '添加账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「SDA 加密」页设置对应的 salt）。',
+    btn_add: '保存账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「账号设置」里设置对应的 salt）。',
     h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
@@ -267,9 +283,8 @@ const I18N = {
     proxy_detected: '检测到的代理：', proxy_none: '未检测到代理，你仍可以手动填写。',
     proxy_src_system: 'Windows 系统代理', proxy_src_local: '本地代理',
     err_manual_proxy: '请先填写代理地址，或点击“使用检测到的”',
-    h_accounts: '账号列表', btn_refresh: '刷新',
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
-    empty: '还没有账号，请在上方添加一个。',
+    empty: '还没有账号，点「添加账号」开始使用。',
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
     login: '登录', del: '删除', code: '二次码',
     code_fail: '获取失败（检查 SDA / salt）', code_hint: '每 30 秒自动刷新',
@@ -277,7 +292,7 @@ const I18N = {
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请到「网络代理」页检查或检查凭据。',
+    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请到「账号设置 → 网络代理」检查或检查凭据。',
     err_suser: '账号名不能为空', err_bad_resp: '服务器响应无效',
     salt_custom: '已设置自定义 salt（{n} 字符）', salt_derived: '派生默认值（{n} 字符）', salt_unavail: '不可用',
     salt_saved: 'salt 已保存到本地', salt_cleared: '已清除自定义 salt，将根据第一个账号派生默认值',
@@ -393,8 +408,6 @@ function escapeHtml(s) {
 let codeTimer = null;
 let codePop = null;
 
-// Copy text to clipboard with a fallback for browsers/contexts where the async Clipboard
-// API is unavailable or blocked (e.g. some non-secure contexts). Shows visible feedback.
 async function copyText(text, tipEl) {
   let ok = false;
   try {
@@ -465,6 +478,17 @@ document.addEventListener('click', (e) => {
   if (codePop && !codePop.contains(e.target) && !e.target.hasAttribute('data-code')) closeCode();
 });
 
+function openAddModal() {
+  $('in-suser').value = ''; $('in-pwd').value = ''; $('in-sda').value = '';
+  setMsg($('add-msg'), '', true);
+  $('add-modal').hidden = false;
+  $('in-suser').focus();
+}
+function closeAddModal() {
+  $('add-modal').hidden = true;
+  setMsg($('add-msg'), '', true);
+}
+
 async function doAdd() {
   const suser = $('in-suser').value.trim();
   const pwd = $('in-pwd').value;
@@ -476,7 +500,7 @@ async function doAdd() {
       body: JSON.stringify({ suser, pwd, sda })
     });
     setMsg($('add-msg'), res.message || t('msg_add_ok'), true);
-    $('in-pwd').value = ''; $('in-sda').value = '';
+    closeAddModal();
     loadAccounts();
   } catch (e) {
     setMsg($('add-msg'), e.message, false);
@@ -590,6 +614,14 @@ async function doLogin(id, btn) {
   }
 }
 
+$('btn-add-open').onclick = openAddModal;
+$('btn-add-cancel').onclick = closeAddModal;
+$('add-modal').addEventListener('click', (e) => {
+  if (e.target === $('add-modal')) closeAddModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('add-modal').hidden) closeAddModal();
+});
 $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
