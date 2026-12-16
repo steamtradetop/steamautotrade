@@ -174,7 +174,6 @@ async fn login_account(
     let resolved = proxy::resolve_for_login(&st.store).await;
     let (forced_proxy, no_proxy) = match &resolved {
         ResolvedProxy::Use(url) => (Some(url.as_str()), false),
-        ResolvedProxy::System => (None, false),
         ResolvedProxy::Direct => (None, true),
     };
 
@@ -197,7 +196,6 @@ async fn login_account(
             proxy::remember_success(&st.store, &resolved);
             let proxy_used = match &resolved {
                 ResolvedProxy::Use(url) => url.clone(),
-                ResolvedProxy::System => "system/env".to_string(),
                 ResolvedProxy::Direct => "direct".to_string(),
             };
             let body = serde_json::json!({

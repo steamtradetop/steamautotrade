@@ -67,7 +67,7 @@ countdown and auto-refreshes; click the code to copy it.
 
 **Language:** the Web UI supports English and Chinese; switch with the buttons in the top-right.
 The choice follows your browser on first run and is then saved locally. **All local settings
-(accounts, cookies, SDA salt, UI language and proxy mode/URL) live in `Steamtop.db`** -- nothing is uploaded, and
+(accounts, cookies, SDA salt, UI language, proxy mode/URL and last successful proxy) live in `Steamtop.db`** -- nothing is uploaded, and
 copying that one file to another machine carries your configuration with it.
 
 **Small binary:** the release profile is tuned for size (`opt-level="z"`, LTO, strip, panic=abort),
@@ -81,9 +81,10 @@ public seed, so a reinstall / machine change with the same account reproduces th
 If your SDA was exported from another system, set the salt that system used to encrypt it.
 
 **Network proxy.** Login talks to `api.steampowered.com`. The UI offers three modes:
-**Auto detect** (default) checks `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`, the Windows system
-proxy, and common local ports (Clash / Mihomo 7890/7897, Shadowsocks 1080, V2RayN 10808/10809,
-Privoxy/Squid...), then uses the first working proxy. **Manual** uses the URL you enter, e.g.
+**Auto detect** (default) checks the Windows system proxy and common local ports (Clash / Mihomo
+7890/7897, Shadowsocks 1080, V2RayN 10808/10809, Privoxy/Squid...), then uses the first working
+proxy. Environment variables are deliberately ignored, so a stale `HTTP_PROXY` can never take over
+the client. **Manual** uses the URL you enter, e.g.
 `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`. **Off (direct)** ignores every proxy.
 The mode and URL are saved locally in `Steamtop.db`; the detection panel shows what was found and
 lets you adopt any candidate with one click. In auto mode, the proxy from the last successful login

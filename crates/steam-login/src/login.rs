@@ -77,8 +77,8 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
     ///
     /// - `proxy = Some(url)`: force all requests through that proxy (http/https/socks5).
     /// - `proxy = None`: follow the OS proxy settings (enabled via reqwest `system-proxy`)
-    ///   and the standard `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` env vars. This is essential
-    ///   on networks that cannot reach api.steampowered.com directly.
+    ///   and the standard `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` env vars. Callers that must
+    ///   ignore those (e.g. the local Steamtop client) should pass `no_proxy = true` instead.
     /// - `no_proxy = true`: ignore every system/env proxy and connect directly. Used when the
     ///   user explicitly disables proxying in the local client.
     fn build_client_with_options(proxy: Option<&str>, no_proxy: bool) -> Result<reqwest::Client, String> {

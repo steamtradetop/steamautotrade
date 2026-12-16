@@ -4,8 +4,8 @@
 //! to use is a local-client concern, so it lives here. Three modes are supported:
 //!
 //! - `auto` (default): prefer the last proxy that produced a successful login (if it is
-//!   still reachable), otherwise detect environment variables, the Windows system proxy
-//!   and common local proxy ports (Clash / V2Ray / Shadowsocks). Use the first working candidate.
+//!   still reachable), otherwise detect the Windows system proxy and common local proxy
+//!   ports (Clash / V2Ray / Shadowsocks). Environment variables are deliberately ignored.
 //! - `manual`: use the proxy URL the user saved in SQLite.
 //! - `off`: ignore all proxies and connect directly.
 //!
@@ -61,7 +61,7 @@ impl ProxyMode {
 pub struct ProxyCandidate {
     /// Ready-to-use URL, e.g. `http://127.0.0.1:7890`.
     pub url: String,
-    /// Human-readable origin, e.g. `env HTTPS_PROXY`, `Windows system`, `local port 7890`.
+    /// Human-readable origin, e.g. `Windows system`, `local port 7890`.
     pub source: String,
     /// Machine-readable origin: `env`, `system` or `local`.
     pub source_kind: &'static str,
@@ -87,9 +87,7 @@ pub struct ProxyView {
 pub enum ResolvedProxy {
     /// Force this proxy URL.
     Use(String),
-    /// Let reqwest follow system/env settings (current default).
-    System,
-    /// Explicitly disable every proxy.
+    /// Explicitly disable every proxy, including system/env ones.
     Direct,
 }
 
@@ -137,7 +135,7 @@ pub fn remember_success(store: &LocalAccountStore, resolved: &ResolvedProxy) {
         ResolvedProxy::Use(url) => {
             let _ = store.set_config(PROXY_LAST_WORKING_KEY, url);
         }
-        ResolvedProxy::System | ResolvedProxy::Direct => {
+        ResolvedProxy::Direct => {
             let _ = store.remove_config(PROXY_LAST_WORKING_KEY);
         }
     }
@@ -172,31 +170,6 @@ fn normalize_url(raw: &str) -> Option<String> {
     } else {
         None
     }
-}
-
-/// Environment variables commonly used by proxy clients, most specific first.
-fn env_candidates() -> Vec<ProxyCandidate> {
-    const KEYS: [&str; 6] = [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-    ];
-    let mut out = Vec::new();
-    for key in KEYS {
-        if let Some(value) = std::env::var(key).ok().and_then(|v| normalize_url(&v)) {
-            if !out.iter().any(|c: &ProxyCandidate| c.url == value) {
-                out.push(ProxyCandidate {
-                    url: value,
-                    source: format!("env {}", key),
-                    source_kind: "env",
-                });
-            }
-        }
-    }
-    out
 }
 
 /// Read the WinINET proxy from the registry without flashing a console window.
@@ -358,7 +331,9 @@ async fn probe(port: u16, first: &str, second: &str) -> Option<(String, String)>
 
 /// Discover usable proxies. Fast: local ports are probed concurrently with a short timeout.
 pub async fn detect() -> Vec<ProxyCandidate> {
-    let mut out = env_candidates();
+    // Environment variables are intentionally NOT consulted: users switch proxies locally,
+    // and a stale HTTP_PROXY/HTTPS_PROXY must never take over the client.
+    let mut out: Vec<ProxyCandidate> = Vec::new();
 
     if let Some(url) = windows_system_proxy() {
         if !out.iter().any(|c| c.url == url) {
@@ -428,7 +403,7 @@ async fn auto_choice(store: &LocalAccountStore) -> ResolvedProxy {
         .await
         .first()
         .map(|c| ResolvedProxy::Use(c.url.clone()))
-        .unwrap_or(ResolvedProxy::System)
+        .unwrap_or(ResolvedProxy::Direct)
 }
 
 /// Decide what the login algorithm should use, based on the saved mode.
