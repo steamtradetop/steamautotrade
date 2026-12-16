@@ -4,6 +4,11 @@
 
 [中文说明](README.zh-CN.md)
 
+> **Your data stays on your machine.** All local settings -- accounts, passwords, SDA, Cookies,
+> the SDA salt and the UI language -- are stored in one file, `Steamtop.db`, next to the executable.
+> **Nothing is uploaded.** Copy that single file to another computer and all your configuration
+> comes with it.
+
 ## Two-repo structure (dependency direction: private -> public)
 
 | Repo | Visibility | Contents |
