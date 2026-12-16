@@ -4,7 +4,7 @@
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use openscan_client::store::LocalAccountStore;
@@ -23,6 +23,65 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .position(|a| a == flag)
         .and_then(|i| args.get(i + 1))
         .cloned()
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        match Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            .output()
+        {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Path::new(&format!("/proc/{}", pid)).exists()
+    }
+}
+
+struct InstanceGuard {
+    path: PathBuf,
+}
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Return None when another live Steamtop process already owns the lock file.
+fn acquire_instance_lock(dir: &Path) -> Option<InstanceGuard> {
+    let path = dir.join("Steamtop.instance.lock");
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                use std::io::Write;
+                let _ = writeln!(f, "{}", std::process::id());
+                return Some(InstanceGuard { path });
+            }
+            Err(_) => {
+                let stale = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .map(|p| !pid_alive(p) || p == std::process::id())
+                    .unwrap_or(true);
+                if stale {
+                    let _ = std::fs::remove_file(&path);
+                } else {
+                    return None;
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Used by the self-updater: the new EXE waits for the old process to exit before it
@@ -101,7 +160,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|p| p.parse().ok())
         .unwrap_or(8080);
 
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _instance_guard = match acquire_instance_lock(&exe_dir) {
+        Some(g) => g,
+        None => return Ok(()),
+    };
+
     let store = Arc::new(LocalAccountStore::open(&db)?);
+
+    // Generate and start the restart watchdog ourselves; users never need to
+    // know about or install an external script.
+    if let Some(dir) = db.parent() {
+        openscan_client::update::ensure_watchdog(dir);
+    }
+
+    // Silently check GitHub on startup: if a newer release exists, download,
+    // verify, install and restart without waiting for a click in the Web UI.
+    {
+        let auto_store = store.clone();
+        tokio::spawn(async move {
+            let resolved = openscan_client::proxy::resolve_for_login(&auto_store).await;
+            if let Ok(info) = openscan_client::update::check(&resolved).await {
+                if info.available {
+                    let _ = openscan_client::update::install(&resolved).await;
+                }
+            }
+        });
+    }
+
     let app = router(store);
     let (listener, port) = bind_local(preferred_port).await?;
 

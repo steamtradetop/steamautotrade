@@ -490,8 +490,9 @@ async fn set_proxy(State(st): State<AppState>, Json(input): Json<ProxyInput>) ->
 }
 
 /// Compare the running EXE with the published GitHub release asset digest.
-async fn check_update() -> Response {
-    match update::check().await {
+async fn check_update(State(st): State<AppState>) -> Response {
+    let resolved = proxy::resolve_for_login(&st.store).await;
+    match update::check(&resolved).await {
         Ok(info) => Json(info).into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
@@ -502,8 +503,9 @@ async fn check_update() -> Response {
 }
 
 /// Download and install the published Steamtop.exe, then restart the client.
-async fn install_update() -> Response {
-    match update::install().await {
+async fn install_update(State(st): State<AppState>) -> Response {
+    let resolved = proxy::resolve_for_login(&st.store).await;
+    match update::install(&resolved).await {
         Ok(message) => msg(true, message).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }

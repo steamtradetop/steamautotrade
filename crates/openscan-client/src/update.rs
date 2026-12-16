@@ -8,16 +8,88 @@
 //! `/releases/latest` redirect to read the tag, then downloads `Steamtop.exe.sha256`
 //! from the same release to verify the EXE before replacing the running file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::proxy::ResolvedProxy;
+
 const LATEST_URL: &str = "https://github.com/steamtradetop/steamautotrade/releases/latest";
 const DOWNLOAD_BASE: &str = "https://github.com/steamtradetop/steamautotrade/releases/download";
 const ASSET_NAME: &str = "Steamtop.exe";
 const CHECKSUM_NAME: &str = "Steamtop.exe.sha256";
+
+/// Create and launch the restart watchdog automatically, so users never need to
+/// install or know about an external script. It checks the local port before
+/// starting the client, so multiple copies cannot double-launch it.
+pub fn ensure_watchdog(dir: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let script = dir.join("Steamtop.restart-watch.ps1");
+        let body = r#"$ErrorActionPreference = 'SilentlyContinue'
+$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$watchLock = Join-Path $dir 'Steamtop.watch.lock'
+$marker = Join-Path $dir 'Steamtop.restart.cmd'
+$lock = Join-Path $dir 'Steamtop.restart.lock'
+$exe = Join-Path $dir 'Steamtop.exe'
+$oldPid = 0
+try { $oldPid = [int](Get-Content -LiteralPath $watchLock -ErrorAction Stop) } catch {}
+if ($oldPid -gt 0 -and $oldPid -ne $PID) {
+  $oldProc = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+  if ($null -ne $oldProc) { exit }
+}
+Set-Content -LiteralPath $watchLock -Value $PID -Force
+try {
+  while ($true) {
+    if (Test-Path -LiteralPath $marker) {
+      Start-Sleep -Seconds 5
+      $handle = $null
+      try { $handle = [System.IO.File]::Open($lock, [System.IO.FileMode]::CreateNew) } catch {}
+      if ($null -ne $handle) {
+        try {
+          Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+          $client = New-Object Net.Sockets.TcpClient
+          $listening = $false
+          try { $client.Connect('127.0.0.1', 8080); $listening = $true } catch {}
+          $client.Close()
+          if (-not $listening -and (Test-Path -LiteralPath $exe)) { Start-Process -FilePath $exe -WorkingDirectory $dir }
+        } finally {
+          $handle.Close()
+          Remove-Item -LiteralPath $lock -Force -ErrorAction SilentlyContinue
+        }
+      }
+    }
+    Start-Sleep -Milliseconds 500
+  }
+} finally {
+  try { if ([int](Get-Content -LiteralPath $watchLock -ErrorAction Stop) -eq $PID) { Remove-Item -LiteralPath $watchLock -Force } } catch {}
+}
+"#;
+        if std::fs::write(&script, body).is_err() {
+            return;
+        }
+        use std::os::windows::process::CommandExt;
+        let arg = script.to_string_lossy().into_owned();
+        let _ = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                &arg,
+            ])
+            .creation_flags(0x08000000)
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = dir;
+    }
+}
 
 /// Result of an update check, shown in the Settings page.
 #[derive(Debug, Clone, Serialize)]
@@ -34,10 +106,20 @@ pub struct UpdateInfo {
     pub reason: String,
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .user_agent("Steamtop-self-update")
+/// Build the update client using the same proxy rules as login and inventory.
+fn http_client(resolved: &ResolvedProxy) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .user_agent("Steamtop-self-update");
+    builder = match resolved {
+        ResolvedProxy::Direct => builder.no_proxy(),
+        ResolvedProxy::Use(url) => {
+            let proxy = reqwest::Proxy::all(url)
+                .map_err(|e| format!("invalid proxy '{}': {}", url, e))?;
+            builder.proxy(proxy)
+        }
+    };
+    builder
         .build()
         .map_err(|e| format!("failed to build update client: {}", e))
 }
@@ -130,11 +212,27 @@ async fn published_sha256(client: &reqwest::Client, checksum_url: &str) -> Resul
 }
 
 /// Compare the compiled version with the latest GitHub release tag.
-pub async fn check() -> Result<UpdateInfo, String> {
-    let client = http_client()?;
+pub async fn check(resolved: &ResolvedProxy) -> Result<UpdateInfo, String> {
+    let client = http_client(resolved)?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let (tag, exe_url, checksum_url) = remote_release(&client).await?;
     let sha = published_sha256(&client, &checksum_url).await?;
+    let asset_size = match client
+        .get(&exe_url)
+        .header(reqwest::header::RANGE, "bytes=0-0")
+        .send()
+        .await
+    {
+        Ok(response) => response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.parse::<u64>().ok())
+            .or_else(|| response.content_length())
+            .unwrap_or(0),
+        Err(_) => 0,
+    };
     let available = is_newer(&local_version, &tag);
     Ok(UpdateInfo {
         available,
@@ -143,7 +241,7 @@ pub async fn check() -> Result<UpdateInfo, String> {
         remote_url: exe_url,
         remote_sha256: sha,
         updated_at: String::new(),
-        asset_size: 0,
+        asset_size,
         reason: if available {
             "a newer release tag is published".into()
         } else {
@@ -157,8 +255,8 @@ pub async fn check() -> Result<UpdateInfo, String> {
 /// Windows cannot overwrite a running executable: rename it to `Steamtop.old.exe`, move
 /// `Steamtop.new.exe` into place, spawn the new EXE with `--wait-for-exit <old pid>`
 /// (it waits for this process before binding the port), then exit this process.
-pub async fn install() -> Result<String, String> {
-    let client = http_client()?;
+pub async fn install(resolved: &ResolvedProxy) -> Result<String, String> {
+    let client = http_client(resolved)?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let (tag, exe_url, checksum_url) = remote_release(&client).await?;
     if !is_newer(&local_version, &tag) {
@@ -204,18 +302,30 @@ pub async fn install() -> Result<String, String> {
     }
     let _ = std::fs::remove_file(&old_path);
 
-    let pid = std::process::id().to_string();
-    let _ = std::process::Command::new(&exe)
-        .arg("--wait-for-exit")
-        .arg(pid)
-        .spawn();
+    #[cfg(target_os = "windows")]
+    {
+        // The watchdog created at startup watches for this marker and relaunches
+        // the new EXE after this process exits.
+        let marker = dir.join("Steamtop.restart.cmd");
+        std::fs::write(&marker, b"restart")
+            .map_err(|e| format!("cannot write restart marker: {}", e))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new(&exe)
+            .spawn()
+            .map_err(|e| format!("cannot restart client: {}", e))?;
+    }
 
     tokio::spawn(async {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_millis(2000)).await;
         std::process::exit(0);
     });
 
-    Ok(format!("updated to {}; Steamtop is restarting", tag))
+    Ok(format!(
+        "updated to {}; Steamtop is restarting (if it does not reopen, please start Steamtop.exe manually)",
+        tag
+    ))
 }
 
 #[cfg(test)]
