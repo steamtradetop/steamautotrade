@@ -14,6 +14,7 @@ use steam_login::{decrypt_sda, encrypt_sda, generate_steam_code, AccountStore, P
 use tower_http::services::ServeDir;
 
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
+use crate::update;
 use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
 use crate::store::{AccountView, LocalAccountStore};
 
@@ -74,6 +75,8 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
+        .route("/api/update/check", get(check_update))
+        .route("/api/update/install", post(install_update))
         .nest_service("/static", ServeDir::new("static"))
         .with_state(state)
 }
@@ -367,4 +370,24 @@ async fn set_proxy(
     body["ok"] = serde_json::json!(true);
     body["message"] = serde_json::json!(message);
     Json(body).into_response()
+}
+
+/// Compare the running EXE with the published GitHub release asset digest.
+async fn check_update() -> Response {
+    match update::check().await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            msg(false, format!("update check failed: {}", e)),
+        )
+            .into_response(),
+    }
+}
+
+/// Download and install the published Steamtop.exe, then restart the client.
+async fn install_update() -> Response {
+    match update::install().await {
+        Ok(message) => msg(true, message).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
 }

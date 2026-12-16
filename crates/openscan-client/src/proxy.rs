@@ -156,7 +156,8 @@ pub fn validate_url(url: &str) -> Result<(), String> {
     }
 }
 
-/// Normalize values from env vars / registry into a proxy URL.
+/// Normalize a registry value into a proxy URL. Env vars are not read.
+#[cfg(target_os = "windows")]
 fn normalize_url(raw: &str) -> Option<String> {
     let v = raw.trim().trim_matches('"').trim();
     if v.is_empty() {

@@ -25,6 +25,38 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// Used by the self-updater: the new EXE waits for the old process to exit before it
+/// binds the local port, so the user never sees a "port in use" hiccup.
+fn wait_for_pid_exit(pid: u32) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        loop {
+            let out = Command::new("tasklist")
+                .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                .output();
+            let running = match out {
+                Ok(o) => {
+                    let text = String::from_utf8_lossy(&o.stdout);
+                    !text.contains("No tasks are running") && text.contains(&pid.to_string())
+                }
+                Err(_) => false,
+            };
+            if !running {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let proc_path = std::path::PathBuf::from(format!("/proc/{}", pid));
+        while proc_path.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
 /// Bind to the requested port, or try the next few ports if it is taken.
 async fn bind_local(preferred: u16) -> Result<(tokio::net::TcpListener, u16), std::io::Error> {
     let mut last = None;
@@ -61,6 +93,9 @@ fn open_browser(url: &str) {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+    if let Some(pid) = arg_value(&args, "--wait-for-exit").and_then(|v| v.parse::<u32>().ok()) {
+        wait_for_pid_exit(pid);
+    }
     let db = arg_value(&args, "--db").map(PathBuf::from).unwrap_or_else(default_db_path);
     let preferred_port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())

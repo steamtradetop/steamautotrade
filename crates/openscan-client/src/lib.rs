@@ -5,6 +5,7 @@
 //! a local SQLite account store, wired to the shared open-source `steam-login` algorithm.
 
 pub mod proxy;
+pub mod update;
 pub mod salt;
 pub mod store;
 pub mod web;

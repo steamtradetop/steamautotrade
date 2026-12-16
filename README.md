@@ -77,6 +77,11 @@ copying that one file to another machine carries your configuration with it.
 producing a ~3.3 MB exe. Building natively on Windows does not make it smaller; size is driven by
 compiler flags, not the host platform.
 
+**Self-update:** the Settings page has **Check for updates**. Every release carries a new tag
+(`v0.1.1`, `v0.1.2`, ...); the client compares its compiled version with the latest GitHub release
+tag, so "latest" is unambiguous. **Update now & restart** downloads the new EXE, verifies its
+SHA256 against the release metadata, replaces the running file and restarts automatically.
+
 **SDA salt (private, local only).** The salt used to decrypt SDA is never bundled with this
 open-source client. In the UI you can set your own salt (saved in `Steamtop.db`, never uploaded).
 If you leave it unset, a stable default is derived from your first account name plus a fixed

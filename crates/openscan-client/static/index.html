@@ -27,6 +27,7 @@
   .card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
   .card-head h2 { margin:0; }
   .toolbar { display:flex; gap:8px; flex-wrap:wrap; }
+  .toolbar button[hidden] { display:none; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
   input { background:#0d1117; border:1px solid var(--line); color:var(--fg); border-radius:6px; padding:8px 10px; min-width:180px; font-size:13px; }
@@ -138,6 +139,17 @@
 
     <section id="page-settings" class="page" hidden>
       <div class="card">
+        <h2 data-i18n="h_update"></h2>
+        <div class="toolbar">
+          <button class="ghost" id="btn-update-check" data-i18n="btn_update_check"></button>
+          <button id="btn-update-install" data-i18n="btn_update_install" hidden></button>
+        </div>
+        <div class="note" data-i18n="note_update"></div>
+        <div id="update-status" class="proxy-status"></div>
+        <div id="update-msg" class="msg"></div>
+      </div>
+
+      <div class="card">
         <h2 data-i18n="h_proxy"></h2>
         <div class="row">
           <div class="modes">
@@ -227,6 +239,14 @@ const I18N = {
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
     note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
+    h_update: 'Software update', btn_update_check: 'Check for updates', btn_update_install: 'Update now & restart',
+    note_update: 'Versions are release tags (v0.1.1, v0.1.2 ...). The client compares its compiled version with the latest GitHub tag; the downloaded EXE is SHA256-verified before it replaces the running one.',
+    update_current: 'Current version: {v}', update_latest: 'Latest version: {v} · published {time}',
+    update_available: 'A newer Steamtop.exe is available ({n} bytes).', update_none: 'You are up to date.',
+    update_check_ing: 'Checking GitHub for the published build...', update_install_ing: 'Downloading, verifying and installing...',
+    update_installed: 'Update installed. Steamtop is restarting; this page will reload shortly.',
+    update_confirm: 'Download and install the latest Steamtop.exe? The client will restart automatically.',
+    update_fail: 'Update failed: {e}',
     h_proxy: 'Network proxy', lbl_proxy: 'Proxy URL', ph_proxy: 'e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080',
     proxy_auto: 'Auto detect', proxy_manual: 'Manual', proxy_off: 'Off (direct)',
     btn_proxy_detect: 'Re-scan', btn_proxy_save: 'Save proxy', btn_proxy_use_detected: 'Use detected', btn_proxy_clear: 'Clear proxy',
@@ -271,6 +291,14 @@ const I18N = {
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
+    h_update: '软件更新', btn_update_check: '检查更新', btn_update_install: '立即更新并重启',
+    note_update: '版本号就是 GitHub Release 的 tag（v0.1.1、v0.1.2 ...）。客户端拿自己编译进去的版本和最新 tag 对比；下载后先校验 SHA256 再替换正在运行的 EXE。',
+    update_current: '当前版本：{v}', update_latest: '最新版本：{v} · 发布于 {time}',
+    update_available: '发现新版 Steamtop.exe（{n} 字节）。', update_none: '已经是最新版。',
+    update_check_ing: '正在向 GitHub 查询已发布版本...', update_install_ing: '正在下载、校验并安装...',
+    update_installed: '更新完成，Steamtop 正在重启，页面稍后会自动刷新。',
+    update_confirm: '下载并安装最新版 Steamtop.exe 吗？客户端会自动重启。',
+    update_fail: '更新失败：{e}',
     h_proxy: '网络代理', lbl_proxy: '代理地址', ph_proxy: '例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
     proxy_auto: '自动检测', proxy_manual: '手动指定', proxy_off: '关闭（直连）',
     btn_proxy_detect: '重新检测', btn_proxy_save: '保存代理', btn_proxy_use_detected: '使用检测到的', btn_proxy_clear: '清除代理',
@@ -588,6 +616,45 @@ async function saveProxy(value, mode) {
   }
 }
 
+let UPDATE_INFO = null;
+
+function renderUpdate(info) {
+  let text = '<div>' + t('update_current', { v: info.local_version }) + '</div>' +
+             '<div>' + t('update_latest', { v: info.remote_version, time: info.updated_at || '-' }) + '</div>' +
+             '<div style="margin-top:6px">' +
+             (info.available ? t('update_available', { n: info.asset_size }) : t('update_none')) + '</div>';
+  $('update-status').innerHTML = text;
+  $('btn-update-install').hidden = !info.available;
+}
+
+async function checkUpdate() {
+  setMsg($('update-msg'), t('update_check_ing'), true);
+  $('btn-update-install').hidden = true;
+  try {
+    UPDATE_INFO = await api('/api/update/check');
+    renderUpdate(UPDATE_INFO);
+    setMsg($('update-msg'), '', true);
+  } catch (e) {
+    setMsg($('update-msg'), t('update_fail', { e: e.message }), false);
+  }
+}
+
+async function installUpdate() {
+  if (!UPDATE_INFO || !UPDATE_INFO.available) return;
+  if (!confirm(t('update_confirm'))) return;
+  const btn = $('btn-update-install');
+  btn.disabled = true;
+  setMsg($('update-msg'), t('update_install_ing'), true);
+  try {
+    const res = await api('/api/update/install', { method: 'POST' });
+    setMsg($('update-msg'), res.message || t('update_installed'), true);
+    setTimeout(() => { location.reload(); }, 2500);
+  } catch (e) {
+    setMsg($('update-msg'), t('update_fail', { e: e.message }), false);
+    btn.disabled = false;
+  }
+}
+
 async function doDelete(id) {
   if (!confirm(t('confirm_del', {id:id}))) return;
   try {
@@ -614,6 +681,8 @@ async function doLogin(id, btn) {
   }
 }
 
+$('btn-update-check').onclick = checkUpdate;
+$('btn-update-install').onclick = installUpdate;
 $('btn-add-open').onclick = openAddModal;
 $('btn-add-cancel').onclick = closeAddModal;
 $('add-modal').addEventListener('click', (e) => {
