@@ -1,0 +1,8 @@
+/target
+Cargo.lock
+*.log
+.env*
+*.db
+*.sqlite*
+node_modules/
+wrangler.toml.local

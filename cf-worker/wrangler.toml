@@ -1,0 +1,9 @@
+name = "openscan-api"
+main = "src/lib.rs"
+compatibility_date = "2026-12-16"
+
+# D1 / KV 由各部署方自行创建并填 ID（不入库，避免泄露）
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "openscan"
+# database_id = "<your-d1-id>"
