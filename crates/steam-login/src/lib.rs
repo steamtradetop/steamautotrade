@@ -24,7 +24,7 @@ mod totp;
 
 pub use login::{LoginError, LoginOutcome, SteamLogin};
 pub use proto::*;
-pub use sda::decrypt_sda;
+pub use sda::{decrypt_sda, encrypt_sda};
 pub use totp::generate_steam_code;
 use async_trait::async_trait;
 use serde_json::Value;

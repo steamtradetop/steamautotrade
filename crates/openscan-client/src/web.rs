@@ -10,7 +10,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use steam_login::{decrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin};
+use steam_login::{decrypt_sda, encrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin};
 use tower_http::services::ServeDir;
 
 use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
@@ -83,9 +83,51 @@ async fn add_account(
     State(st): State<AppState>,
     Json(input): Json<AddAccountInput>,
 ) -> Response {
-    match st.store.add(&input.suser, &input.pwd, &input.sda) {
-        Ok(_) => msg(true, "account added").into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    let sda_input = input.sda.trim();
+
+    // Two accepted forms for the SDA field:
+    //   1. Plaintext JSON (e.g. maFile contents with "shared_secret") -> encrypt locally.
+    //   2. Already-encrypted base64 ciphertext (e.g. exported from another system) -> store as-is.
+    // Detect by trying to parse the trimmed input as JSON.
+    let is_plain_json = !sda_input.is_empty()
+        && serde_json::from_str::<serde_json::Value>(sda_input).is_ok();
+
+    if !is_plain_json {
+        // Already ciphertext (or empty): store verbatim, no encryption.
+        return match st.store.add(&input.suser, &input.pwd, sda_input) {
+            Ok(_) => msg(
+                true,
+                "account added (SDA stored as-is; set a matching salt if it was encrypted elsewhere)",
+            )
+            .into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+        };
+    }
+
+    // Plaintext JSON: insert first so first_suser reflects the real account, then pin the
+    // salt (derived from that first account), then encrypt with the SAME salt used later
+    // at login / code time. This guarantees encrypt and decrypt always agree.
+    let id = match st.store.add(&input.suser, &input.pwd, "") {
+        Ok(id) => id,
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    };
+    let (salt, _) = match resolve_and_pin(&st.store) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    let cipher = match encrypt_sda(sda_input, input.suser.trim(), &salt) {
+        Ok(c) => c,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                msg(false, format!("SDA encrypt failed: {}", e)),
+            )
+                .into_response()
+        }
+    };
+    match st.store.update_sda(id, &cipher) {
+        Ok(_) => msg(true, "account added (SDA JSON encrypted and saved locally)").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
 

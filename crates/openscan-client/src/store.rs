@@ -144,6 +144,18 @@ impl LocalAccountStore {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Update the stored SDA ciphertext for an account. Used right after insertion to
+    /// back-fill the encrypted form of a plaintext JSON the user pasted in the UI.
+    pub fn update_sda(&self, id: i64, sda: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute(
+            "UPDATE steam_user_trade SET sda = ?1, updated_at = ?2 WHERE id = ?3",
+            params![sda, now_str(), id],
+        )
+        .map_err(|e| format!("failed to update sda: {}", e))?;
+        Ok(())
+    }
+
     /// Delete an account by row id.
     pub fn delete(&self, id: i64) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;

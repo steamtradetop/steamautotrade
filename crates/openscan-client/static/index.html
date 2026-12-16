@@ -118,8 +118,8 @@ const I18N = {
   en: {
     subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
-    lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA (base64, encrypted)', ph_sda: 'shared_secret data',
-    btn_add: 'Add account', note_add: 'Credentials are stored in the local SQLite only. SDA is decrypted at login time with the SDA salt shown below (your private value, saved on this machine only).',
+    lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA JSON (plaintext)', ph_sda: 'paste the JSON containing shared_secret, e.g. {"shared_secret":"..."}',
+    btn_add: 'Add account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt below).',
     h_salt: 'SDA salt (private, local only)', lbl_salt: 'Your SDA salt (optional)', ph_salt: 'only fill to override the active default',
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
@@ -142,8 +142,8 @@ const I18N = {
   zh: {
     subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
-    lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA（加密的 base64）', ph_sda: 'shared_secret 数据',
-    btn_add: '添加账号', note_add: '凭据只存在本地 SQLite。登录时用下方 SDA salt 解密（这是你的私有值，只保存在本机）。',
+    lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA JSON（明文）', ph_sda: '粘贴含 shared_secret 的 JSON，例如 {"shared_secret":"..."}',
+    btn_add: '添加账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在下方设置对应的 salt）。',
     h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',

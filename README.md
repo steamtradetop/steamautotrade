@@ -51,8 +51,14 @@ Accounts and cookies are stored in `Steamtop.db` next to the executable. Nothing
 the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
 and update time).
 
-In the browser: add an account (`suser` + password + encrypted SDA), click **Login** to run the
+In the browser: add an account (`suser` + password + SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
+
+**SDA input is plaintext JSON.** Paste the SDA as plaintext JSON (e.g. the contents of a maFile
+containing `shared_secret`). The client AES-encrypts it with the local salt *before* saving to
+SQLite, so you never have to encrypt it by hand -- exactly how the original system stores SDA
+(encrypted, never plaintext). Already-encrypted base64 is also accepted; in that case set the salt
+that was used to encrypt it (see below). What is stored in `Steamtop.db` is always ciphertext.
 
 **2FA codes:** each account row has a **2FA code** button. Since the SDA is stored locally, the
 client decrypts its `shared_secret` on demand and computes the Steam Guard code locally (standard
