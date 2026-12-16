@@ -1,15 +1,21 @@
 //! openscan-client: open-source collection client. Login for Cookie / grab tasks / scan prices / upload / execute orders (M9).
 //! Publicly auditable -- users must be able to verify there is no malicious order placement.
+//!
+//! This crate now also provides the runnable local client: an embedded Web UI backed by
+//! a local SQLite account store, wired to the shared open-source `steam-login` algorithm.
+
+pub mod store;
+pub mod web;
 
 use protocol::{Decision, ScanItem};
 
-/// Client capability contract (skeleton; implementation omitted).
+/// Client capability contract (skeleton; parts implemented in the local client modules).
 pub struct Client;
 
 impl Client {
     /// Log in and obtain a Cookie (done locally; the Cookie is never uploaded to the center).
     pub fn login(&self, _account: &str) -> Result<String, ClientError> {
-        // TODO: platform login -> extract Cookie reference
+        // TODO: delegate to steam-login (see web::login_account for the wired path)
         Err(ClientError::NotImplemented)
     }
 

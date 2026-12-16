@@ -7,5 +7,12 @@ license.workspace = true
 [dependencies]
 svcbase = { path = "../svcbase" }
 protocol = { path = "../protocol" }
+steam-login = { path = "../steam-login" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }
+axum = "0.7"
+rusqlite = { version = "0.31", features = ["bundled"] }
+chrono = "0.4"
+async-trait = "0.1"
+tower-http = { version = "0.5", features = ["fs"] }

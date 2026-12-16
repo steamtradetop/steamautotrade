@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>openscan client</title>
+<style>
+  :root { --bg:#0f1419; --card:#1a2129; --line:#2a333d; --fg:#e6edf3; --mut:#8b949e; --ok:#3fb950; --bad:#f85149; --acc:#58a6ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  h2 { font-size:15px; margin:24px 0 10px; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
+  .sub { color:var(--mut); margin:0 0 20px; font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
+  input { background:#0d1117; border:1px solid var(--line); color:var(--fg); border-radius:6px; padding:8px 10px; min-width:180px; font-size:13px; }
+  input:focus { outline:none; border-color:var(--acc); }
+  button { background:var(--acc); color:#06121f; border:none; border-radius:6px; padding:9px 16px; font-weight:600; cursor:pointer; font-size:13px; }
+  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
+  button.danger { background:transparent; color:var(--bad); border:1px solid var(--bad); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  th { color:var(--mut); font-weight:500; font-size:12px; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; }
+  .pill.ok { background:rgba(63,185,80,.15); color:var(--ok); }
+  .pill.off { background:rgba(139,148,158,.15); color:var(--mut); }
+  .msg { margin-top:10px; font-size:13px; min-height:18px; }
+  .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
+  .empty { color:var(--mut); padding:18px 8px; text-align:center; }
+  .note { color:var(--mut); font-size:12px; margin-top:8px; }
+  code { background:#0d1117; padding:1px 5px; border-radius:4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>openscan client</h1>
+  <p class="sub">Local Steam account manager · login &amp; Cookie stay on this machine · service binds to 127.0.0.1 only</p>
+
+  <h2>Add account</h2>
+  <div class="card">
+    <div class="row">
+      <label>Account name (suser)
+        <input id="in-suser" placeholder="steam account login name" autocomplete="off" />
+      </label>
+      <label>Password
+        <input id="in-pwd" type="password" placeholder="account password" autocomplete="off" />
+      </label>
+      <label>SDA (base64, encrypted)
+        <input id="in-sda" placeholder="shared_secret data" autocomplete="off" />
+      </label>
+      <button id="btn-add">Add account</button>
+    </div>
+    <div class="note">Credentials are stored in the local SQLite only. SDA is decrypted at login time with the <code>SDA_SALT</code> environment variable (set it before starting the client).</div>
+    <div id="add-msg" class="msg"></div>
+  </div>
+
+  <h2>Accounts</h2>
+  <div class="card">
+    <button class="ghost" id="btn-refresh">Refresh</button>
+    <table id="tbl">
+      <thead>
+        <tr><th>ID</th><th>Account</th><th>SteamID</th><th>Credentials</th><th>Cookie</th><th>Updated</th><th>Action</th></tr>
+      </thead>
+      <tbody id="tbody"></tbody>
+    </table>
+    <div id="empty" class="empty" style="display:none">No accounts yet. Add one above to get started.</div>
+  </div>
+
+  <div id="login-msg" class="msg"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const tbody = $('tbody');
+
+function setMsg(el, text, ok) {
+  el.textContent = text;
+  el.className = 'msg ' + (ok ? 'ok' : 'bad');
+}
+
+async function api(url, options) {
+  const r = await fetch(url, options);
+  let data;
+  try { data = await r.json(); } catch (e) { data = { ok:false, message:'invalid server response' }; }
+  if (!r.ok) throw new Error(data.message || ('HTTP ' + r.status));
+  return data;
+}
+
+async function loadAccounts() {
+  try {
+    const list = await api('/api/accounts');
+    tbody.innerHTML = '';
+    $('empty').style.display = list.length ? 'none' : 'block';
+    for (const a of list) {
+      const tr = document.createElement('tr');
+      const cred = (a.has_pwd ? '<span class="pill ok">pwd</span> ' : '') + (a.has_sda ? '<span class="pill ok">sda</span>' : '') || '<span class="pill off">none</span>';
+      const cookie = a.cookie_len > 0
+        ? '<span class="pill ok">saved (' + a.cookie_len + ' chars)</span>'
+        : '<span class="pill off">none</span>';
+      tr.innerHTML =
+        '<td>' + a.id + '</td>' +
+        '<td>' + escapeHtml(a.suser) + '</td>' +
+        '<td>' + escapeHtml(a.steamid || '-') + '</td>' +
+        '<td>' + cred + '</td>' +
+        '<td>' + cookie + '</td>' +
+        '<td>' + escapeHtml(a.updated_at || '-') + '</td>' +
+        '<td>' +
+          '<button data-login="' + a.id + '">Login</button> ' +
+          '<button class="danger" data-del="' + a.id + '">Delete</button>' +
+        '</td>';
+      tbody.appendChild(tr);
+    }
+    tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
+    tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function doAdd() {
+  const suser = $('in-suser').value.trim();
+  const pwd = $('in-pwd').value;
+  const sda = $('in-sda').value.trim();
+  if (!suser) { setMsg($('add-msg'), 'Account name is required', false); return; }
+  try {
+    const res = await api('/api/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ suser, pwd, sda })
+    });
+    setMsg($('add-msg'), res.message, true);
+    $('in-pwd').value = ''; $('in-sda').value = '';
+    loadAccounts();
+  } catch (e) {
+    setMsg($('add-msg'), e.message, false);
+  }
+}
+
+async function doDelete(id) {
+  if (!confirm('Delete account #' + id + '?')) return;
+  try {
+    await api('/api/accounts/' + id, { method: 'DELETE' });
+    setMsg($('login-msg'), 'Account #' + id + ' deleted', true);
+    loadAccounts();
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  }
+}
+
+async function doLogin(id, btn) {
+  const original = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Logging in...';
+  setMsg($('login-msg'), 'Signing in account #' + id + ' (this may take a few seconds)...', true);
+  try {
+    const res = await api('/api/accounts/' + id + '/login', { method: 'POST' });
+    setMsg($('login-msg'), 'OK: ' + res.message + ' · steamid=' + (res.steamid || '-') +
+      ' · access_token_len=' + (res.access_token_len || 0), true);
+    loadAccounts();
+  } catch (e) {
+    setMsg($('login-msg'), 'Login failed: ' + e.message + ' (check credentials / SDA_SALT / network)', false);
+  } finally {
+    btn.disabled = false; btn.textContent = original;
+  }
+}
+
+$('btn-add').onclick = doAdd;
+$('btn-refresh').onclick = loadAccounts;
+loadAccounts();
+</script>
+</body>
+</html>

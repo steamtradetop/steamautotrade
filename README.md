@@ -35,6 +35,26 @@ docs/                engineering docs (requirements / features / architecture / 
 scripts/             reproducible-build script
 ```
 
+## Run the local client (M1: login & Cookie)
+
+The client is a single binary with an embedded Web UI. It binds to `127.0.0.1` only and stores
+accounts / cookies in a local SQLite file -- nothing is uploaded to a center server.
+
+```bash
+cargo run -p openscan-client -- --db ./openscan.db --port 8080
+# then open http://127.0.0.1:8080 in a browser
+```
+
+In the UI: add an account (`suser` + password + encrypted SDA), click **Login** to run the
+open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
+Cookie values are never echoed back; only lengths and update time are shown.
+
+> Set the `SDA_SALT` environment variable before starting, so SDA can be decrypted locally:
+> `SDA_SALT=<your-salt> cargo run -p openscan-client`
+
+This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open source) and the
+local-first deployment shape (A) in `07_架构设计.md`.
+
 ## Docs
 
 See [`docs/README.md`](docs/README.md). Scope disputes are settled by `01_需求概述.md`; system composition is in `02_功能模型.md`; architecture and crate split are in `07_架构设计.md`.
