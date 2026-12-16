@@ -13,6 +13,7 @@ use serde::Deserialize;
 use steam_login::{decrypt_sda, encrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin};
 use tower_http::services::ServeDir;
 
+use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
 use crate::store::{AccountView, LocalAccountStore};
 
@@ -43,12 +44,13 @@ pub struct LangInput {
 #[derive(Debug, Deserialize)]
 pub struct ProxyInput {
     pub proxy: String,
+    /// Optional mode (`auto` / `manual` / `off`). Old clients that omit it are inferred
+    /// from whether a proxy URL was supplied.
+    pub mode: Option<String>,
 }
 
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
-/// Config key for the optional network proxy (stored locally in SQLite).
-const PROXY_CONFIG_KEY: &str = "network_proxy";
 
 /// API message envelope.
 #[derive(serde::Serialize)]
@@ -168,16 +170,21 @@ async fn login_account(
         }
     };
 
-    // Optional per-user proxy (e.g. http://127.0.0.1:7890). Empty = follow system/env proxy
-    // or connect directly. Essential for networks that cannot reach Steam directly.
-    let proxy = st.store.get_config(PROXY_CONFIG_KEY).unwrap_or(None).unwrap_or_default();
+    // Resolve the proxy according to the locally saved mode: auto-detect, manual URL, or off.
+    let resolved = proxy::resolve_for_login(&st.store).await;
+    let (forced_proxy, no_proxy) = match &resolved {
+        ResolvedProxy::Use(url) => (Some(url.as_str()), false),
+        ResolvedProxy::System => (None, false),
+        ResolvedProxy::Direct => (None, true),
+    };
 
     let logger = Arc::new(PrintLogger);
-    let login = match SteamLogin::new_with_proxy(
+    let login = match SteamLogin::new_with_options(
         st.store.clone(),
         logger,
         salt,
-        if proxy.trim().is_empty() { None } else { Some(&proxy) },
+        forced_proxy,
+        no_proxy,
     ) {
         Ok(l) => l,
         Err(e) => {
@@ -306,43 +313,52 @@ async fn set_lang(
     }
 }
 
-/// Read the saved optional network proxy (empty = follow system/env proxy or direct).
+/// Show the saved proxy settings, detected candidates and which one is currently active.
+/// Detection is fast (short concurrent local-port probes) and read-only.
 async fn get_proxy(State(st): State<AppState>) -> Response {
-    match st.store.get_config(PROXY_CONFIG_KEY) {
-        Ok(proxy) => Json(serde_json::json!({ "proxy": proxy.unwrap_or_default() })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
-    }
+    Json(proxy::view(&st.store).await).into_response()
 }
 
-/// Save (or clear) the optional network proxy locally. Validated by the login client on use.
+/// Save (or clear) the proxy URL and mode locally. Nothing is uploaded.
 async fn set_proxy(
     State(st): State<AppState>,
     Json(input): Json<ProxyInput>,
 ) -> Response {
-    let proxy = input.proxy.trim().to_string();
-    if !proxy.is_empty() && reqwest_proxy_valid(&proxy).is_err() {
-        return (StatusCode::BAD_REQUEST, msg(false, "invalid proxy URL")).into_response();
-    }
-    match st.store.set_config(PROXY_CONFIG_KEY, &proxy) {
-        Ok(_) => {
-            Json(serde_json::json!({
-                "ok": true,
-                "proxy": proxy,
-                "message": if proxy.is_empty() { "proxy cleared; will use system/env proxy or direct" } else { "proxy saved locally" },
-            }))
-            .into_response()
+    let url = input.proxy.trim().to_string();
+    let mode = match input.mode.as_deref() {
+        Some(m) => ProxyMode::parse(m),
+        None => {
+            if url.is_empty() { ProxyMode::Auto } else { ProxyMode::Manual }
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
-    }
-}
+    };
 
-/// Lightweight proxy URL validation at save time (the login client validates again on use).
-fn reqwest_proxy_valid(url: &str) -> Result<(), ()> {
-    const SCHEMES: [&str; 4] = ["http://", "https://", "socks5://", "socks5h://"];
-    for s in SCHEMES {
-        if url.starts_with(s) && url.len() > s.len() {
-            return Ok(());
+    if !url.is_empty() {
+        if let Err(e) = proxy::validate_url(&url) {
+            return (StatusCode::BAD_REQUEST, msg(false, e)).into_response();
         }
     }
-    Err(())
+    if mode == ProxyMode::Manual && url.is_empty() {
+        return (StatusCode::BAD_REQUEST, msg(false, "manual mode needs a proxy URL")).into_response();
+    }
+
+    if let Err(e) = proxy::save_mode(&st.store, mode) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+    }
+    // Keep the saved URL even in `off` mode so switching back to manual is instant.
+    if mode != ProxyMode::Off {
+        if let Err(e) = st.store.set_config(proxy::PROXY_URL_KEY, &url) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+        }
+    }
+
+    let message = match mode {
+        ProxyMode::Auto => "auto proxy mode: detecting and using an available proxy",
+        ProxyMode::Manual => "manual proxy saved locally",
+        ProxyMode::Off => "proxy disabled: Steam connections will go direct",
+    };
+    let mut body = serde_json::to_value(proxy::view(&st.store).await)
+        .unwrap_or_else(|_| serde_json::json!({}));
+    body["ok"] = serde_json::json!(true);
+    body["message"] = serde_json::json!(message);
+    Json(body).into_response()
 }

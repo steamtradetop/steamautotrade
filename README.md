@@ -67,7 +67,7 @@ countdown and auto-refreshes; click the code to copy it.
 
 **Language:** the Web UI supports English and Chinese; switch with the buttons in the top-right.
 The choice follows your browser on first run and is then saved locally. **All local settings
-(accounts, cookies, SDA salt and UI language) live in `Steamtop.db`** -- nothing is uploaded, and
+(accounts, cookies, SDA salt, UI language and proxy mode/URL) live in `Steamtop.db`** -- nothing is uploaded, and
 copying that one file to another machine carries your configuration with it.
 
 **Small binary:** the release profile is tuned for size (`opt-level="z"`, LTO, strip, panic=abort),
@@ -80,11 +80,14 @@ If you leave it unset, a stable default is derived from your first account name 
 public seed, so a reinstall / machine change with the same account reproduces the same salt.
 If your SDA was exported from another system, set the salt that system used to encrypt it.
 
-**Network proxy (optional).** Login talks to `api.steampowered.com`. On networks that cannot reach it
-directly, set a proxy in the UI (e.g. `http://127.0.0.1:7890` or `socks5://127.0.0.1:1080` from
-Clash/V2Ray); it is saved locally in `Steamtop.db`. Leave it empty to use your system proxy or
-environment variables (`HTTP_PROXY`/`HTTPS_PROXY`). A login that fails at the RSA step with a
-network error almost always needs a proxy. The production system likewise logs in through proxies.
+**Network proxy.** Login talks to `api.steampowered.com`. The UI offers three modes:
+**Auto detect** (default) checks `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`, the Windows system
+proxy, and common local ports (Clash / Mihomo 7890/7897, Shadowsocks 1080, V2RayN 10808/10809,
+Privoxy/Squid...), then uses the first working proxy. **Manual** uses the URL you enter, e.g.
+`http://127.0.0.1:7890` or `socks5://127.0.0.1:1080`. **Off (direct)** ignores every proxy.
+The mode and URL are saved locally in `Steamtop.db`; the detection panel shows what was found and
+lets you adopt any candidate with one click. A login that fails at the RSA step with a network
+error almost always needs a proxy. The production system likewise logs in through proxies.
 
 > Advanced: `--port` picks a port (default 8080; auto-increments if taken), `--db` picks the
 > SQLite path. Neither is needed for normal use.

@@ -47,6 +47,14 @@
   .codepop .bar { height:3px; background:var(--line); border-radius:2px; margin-top:8px; overflow:hidden; }
   .codepop .bar > i { display:block; height:100%; background:var(--acc); transition:width .3s linear; }
   .codepop .err { color:var(--bad); font-size:12px; }
+  .modes { display:flex; gap:4px; }
+  .modes button { padding:8px 12px; font-size:12px; }
+  .modes button.active { background:var(--acc); color:#06121f; border-color:var(--acc); }
+  .proxy-status { margin-top:10px; padding:10px 12px; background:#0d1117; border:1px solid var(--line); border-radius:6px; font-size:12px; color:var(--mut); }
+  .proxy-status .item { padding:3px 0; }
+  .proxy-status code { color:var(--fg); }
+  .proxy-status .use { color:var(--acc); cursor:pointer; margin-left:8px; }
+  .proxy-status .use:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
@@ -97,13 +105,23 @@
   <h2 data-i18n="h_proxy"></h2>
   <div class="card">
     <div class="row">
+      <div class="modes">
+        <button class="ghost mode" data-mode="auto" data-i18n="proxy_auto"></button>
+        <button class="ghost mode" data-mode="manual" data-i18n="proxy_manual"></button>
+        <button class="ghost mode" data-mode="off" data-i18n="proxy_off"></button>
+      </div>
+      <button class="ghost" id="btn-proxy-detect" data-i18n="btn_proxy_detect"></button>
+    </div>
+    <div class="row" style="margin-top:10px">
       <label><span data-i18n="lbl_proxy"></span>
         <input id="in-proxy" data-ph="ph_proxy" autocomplete="off" />
       </label>
       <button id="btn-proxy-save" data-i18n="btn_proxy_save"></button>
+      <button class="ghost" id="btn-proxy-use-detected" data-i18n="btn_proxy_use_detected"></button>
       <button class="ghost" id="btn-proxy-clear" data-i18n="btn_proxy_clear"></button>
     </div>
     <div class="note" data-i18n="note_proxy"></div>
+    <div id="proxy-status" class="proxy-status"></div>
     <div id="proxy-msg" class="msg"></div>
   </div>
 
@@ -139,10 +157,17 @@ const I18N = {
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
     note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
-    h_proxy: 'Network proxy (optional)', lbl_proxy: 'Proxy URL', ph_proxy: 'e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080',
-    btn_proxy_save: 'Save proxy', btn_proxy_clear: 'Clear proxy',
-    note_proxy: 'If Steam is not reachable directly, set a proxy here (Clash / V2Ray local address). Leave empty to use your system proxy or a direct connection. Needed on networks that block api.steampowered.com.',
+    h_proxy: 'Network proxy', lbl_proxy: 'Proxy URL', ph_proxy: 'e.g. http://127.0.0.1:7890 or socks5://127.0.0.1:1080',
+    proxy_auto: 'Auto detect', proxy_manual: 'Manual', proxy_off: 'Off (direct)',
+    btn_proxy_detect: 'Re-scan', btn_proxy_save: 'Save proxy', btn_proxy_use_detected: 'Use detected', btn_proxy_clear: 'Clear proxy',
+    note_proxy: 'Auto detect checks environment variables, the Windows system proxy and common local ports (Clash / V2Ray / Shadowsocks), then uses the first working one. Manual saves your own URL in Steamtop.db; Off forces a direct connection. Nothing is uploaded.',
     proxy_saved: 'proxy saved locally', proxy_cleared: 'proxy cleared; using system/env proxy or direct',
+    proxy_mode_saved: 'proxy settings saved locally', proxy_use: 'use this',
+    proxy_active: 'Active proxy: {url}', proxy_active_system: 'Active: system / environment proxy, or direct if none is set',
+    proxy_active_off: 'Active: direct connection (proxy disabled)',
+    proxy_detected: 'Detected proxies:', proxy_none: 'No proxy detected. You can still enter one manually.',
+    proxy_src_env: 'environment', proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
+    err_manual_proxy: 'Enter a proxy URL first, or click "Use detected"',
     h_accounts: 'Accounts', btn_refresh: 'Refresh',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
     empty: 'No accounts yet. Add one above to get started.',
@@ -168,10 +193,17 @@ const I18N = {
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
-    h_proxy: '网络代理（可选）', lbl_proxy: '代理地址', ph_proxy: '例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
-    btn_proxy_save: '保存代理', btn_proxy_clear: '清除代理',
-    note_proxy: '如果网络直连不了 Steam，在这里填代理地址（Clash / V2Ray 的本地地址）。留空则走系统代理或直连。登录卡在 RSA 请求多半就是需要代理。',
+    h_proxy: '网络代理', lbl_proxy: '代理地址', ph_proxy: '例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080',
+    proxy_auto: '自动检测', proxy_manual: '手动指定', proxy_off: '关闭（直连）',
+    btn_proxy_detect: '重新检测', btn_proxy_save: '保存代理', btn_proxy_use_detected: '使用检测到的', btn_proxy_clear: '清除代理',
+    note_proxy: '自动检测会检查环境变量、Windows 系统代理以及常见本地端口（Clash / V2Ray / Shadowsocks），并使用第一个可用的代理。手动模式把你填的地址存进 Steamtop.db；关闭模式强制直连。所有设置只存本机，不上传。',
     proxy_saved: '代理已保存到本地', proxy_cleared: '代理已清除，将走系统代理或直连',
+    proxy_mode_saved: '代理设置已保存到本地', proxy_use: '使用这个',
+    proxy_active: '当前生效代理：{url}', proxy_active_system: '当前：系统 / 环境变量代理，若无则直连',
+    proxy_active_off: '当前：直连（已关闭代理）',
+    proxy_detected: '检测到的代理：', proxy_none: '未检测到代理，你仍可以手动填写。',
+    proxy_src_env: '环境变量', proxy_src_system: 'Windows 系统代理', proxy_src_local: '本地代理',
+    err_manual_proxy: '请先填写代理地址，或点击“使用检测到的”',
     h_accounts: '账号列表', btn_refresh: '刷新',
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
     empty: '还没有账号，请在上方添加一个。',
@@ -394,23 +426,56 @@ async function saveSalt(value) {
   }
 }
 
+let PROXY_VIEW = { mode: 'auto', proxy: '', detected: [], recommended: '', active: '' };
+
+function renderProxyStatus() {
+  const s = PROXY_VIEW;
+  let active;
+  if (s.mode === 'off') active = t('proxy_active_off');
+  else if (s.active) active = t('proxy_active', { url: escapeHtml(s.active) });
+  else active = t('proxy_active_system');
+
+  const items = (s.detected || []).map(c => {
+    const src = c.source_kind === 'env' ? t('proxy_src_env')
+      : c.source_kind === 'system' ? t('proxy_src_system') : t('proxy_src_local');
+    return '<div class="item">' + escapeHtml(src) + ': <code>' + escapeHtml(c.url) + '</code>' +
+      '<span class="use" data-url="' + escapeHtml(c.url) + '">' + t('proxy_use') + '</span></div>';
+  }).join('');
+
+  $('proxy-status').innerHTML = '<div>' + active + '</div><div style="margin-top:6px">' + t('proxy_detected') + '</div>' +
+    (items || '<div>' + t('proxy_none') + '</div>');
+  $('proxy-status').querySelectorAll('.use').forEach(el => {
+    el.onclick = () => saveProxy(el.getAttribute('data-url'), 'manual');
+  });
+  document.querySelectorAll('.mode').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-mode') === s.mode);
+  });
+}
+
 async function loadProxy() {
   try {
-    const s = await api('/api/proxy');
-    $('in-proxy').value = s.proxy || '';
+    PROXY_VIEW = await api('/api/proxy');
+    $('in-proxy').value = PROXY_VIEW.proxy || '';
+    renderProxyStatus();
   } catch (e) {
-    // leave empty on error
+    // leave the last known state on screen
   }
 }
 
-async function saveProxy(value) {
+async function saveProxy(value, mode) {
+  if (mode === 'manual' && !value) {
+    setMsg($('proxy-msg'), t('err_manual_proxy'), false);
+    return;
+  }
   try {
     const res = await api('/api/proxy', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proxy: value })
+      body: JSON.stringify({ proxy: value, mode })
     });
-    setMsg($('proxy-msg'), value ? t('proxy_saved') : t('proxy_cleared'), true);
+    PROXY_VIEW = res;
     $('in-proxy').value = res.proxy || '';
+    setMsg($('proxy-msg'), res.message || t('proxy_mode_saved'), true);
+    renderProxyStatus();
   } catch (e) {
     setMsg($('proxy-msg'), e.message, false);
   }
@@ -446,8 +511,19 @@ $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
 $('btn-salt-clear').onclick = () => saveSalt('');
-$('btn-proxy-save').onclick = () => saveProxy($('in-proxy').value);
-$('btn-proxy-clear').onclick = () => saveProxy('');
+$('btn-proxy-save').onclick = () => {
+  const value = $('in-proxy').value.trim();
+  saveProxy(value, value ? 'manual' : 'auto');
+};
+$('btn-proxy-clear').onclick = () => saveProxy('', 'auto');
+$('btn-proxy-detect').onclick = loadProxy;
+$('btn-proxy-use-detected').onclick = () => {
+  if (!PROXY_VIEW.recommended) { setMsg($('proxy-msg'), t('proxy_none'), false); return; }
+  saveProxy(PROXY_VIEW.recommended, 'manual');
+};
+document.querySelectorAll('.mode').forEach(b => {
+  b.onclick = () => saveProxy($('in-proxy').value.trim(), b.getAttribute('data-mode'));
+});
 $('lang-en').onclick = () => setLang('en');
 $('lang-zh').onclick = () => setLang('zh');
 

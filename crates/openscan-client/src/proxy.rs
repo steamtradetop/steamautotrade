@@ -1,0 +1,390 @@
+//! Network proxy discovery and preference for the local client.
+//!
+//! The login algorithm itself only accepts an optional proxy URL; deciding *which* proxy
+//! to use is a local-client concern, so it lives here. Three modes are supported:
+//!
+//! - `auto` (default): detect environment variables, the Windows system proxy and common
+//!   local proxy ports (Clash / V2Ray / Shadowsocks). Use the first working candidate.
+//! - `manual`: use the proxy URL the user saved in SQLite.
+//! - `off`: ignore all proxies and connect directly.
+//!
+//! Detection is read-only. Nothing is uploaded; preferences are stored in `Steamtop.db`.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+use crate::store::LocalAccountStore;
+
+/// Config key for the saved mode (`auto` / `manual` / `off`).
+pub const PROXY_MODE_KEY: &str = "proxy_mode";
+/// Config key for the user-supplied proxy URL (kept from the first proxy release).
+pub const PROXY_URL_KEY: &str = "network_proxy";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(450);
+
+/// Proxy selection strategy saved locally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyMode {
+    Auto,
+    Manual,
+    Off,
+}
+
+impl ProxyMode {
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "manual" => ProxyMode::Manual,
+            "off" => ProxyMode::Off,
+            _ => ProxyMode::Auto,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProxyMode::Auto => "auto",
+            ProxyMode::Manual => "manual",
+            ProxyMode::Off => "off",
+        }
+    }
+}
+
+/// One discovered proxy, exposed to the Web UI (no credentials are invented here).
+#[derive(Debug, Clone, Serialize)]
+pub struct ProxyCandidate {
+    /// Ready-to-use URL, e.g. `http://127.0.0.1:7890`.
+    pub url: String,
+    /// Human-readable origin, e.g. `env HTTPS_PROXY`, `Windows system`, `local port 7890`.
+    pub source: String,
+    /// Machine-readable origin: `env`, `system` or `local`.
+    pub source_kind: &'static str,
+}
+
+/// What the UI shows for the proxy section.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProxyView {
+    pub mode: &'static str,
+    /// Saved manual URL (empty if none).
+    pub proxy: String,
+    pub detected: Vec<ProxyCandidate>,
+    /// Best auto-detected URL, empty if nothing was found.
+    pub recommended: String,
+    /// Proxy that will actually be used for login; empty means system/env or direct.
+    pub active: String,
+}
+
+/// Resolved choice passed to the login algorithm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedProxy {
+    /// Force this proxy URL.
+    Use(String),
+    /// Let reqwest follow system/env settings (current default).
+    System,
+    /// Explicitly disable every proxy.
+    Direct,
+}
+
+/// Read the saved proxy mode; anything unknown falls back to auto.
+pub fn load_mode(store: &LocalAccountStore) -> ProxyMode {
+    store
+        .get_config(PROXY_MODE_KEY)
+        .ok()
+        .flatten()
+        .map(|v| ProxyMode::parse(&v))
+        .unwrap_or(ProxyMode::Auto)
+}
+
+/// Persist the proxy mode locally.
+pub fn save_mode(store: &LocalAccountStore, mode: ProxyMode) -> Result<(), String> {
+    store.set_config(PROXY_MODE_KEY, mode.as_str())
+}
+
+/// Read the saved manual proxy URL (empty if unset).
+pub fn saved_url(store: &LocalAccountStore) -> String {
+    store
+        .get_config(PROXY_URL_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Basic validation at save time; the HTTP client validates again when it is built.
+pub fn validate_url(url: &str) -> Result<(), String> {
+    const SCHEMES: [&str; 4] = ["http://", "https://", "socks5://", "socks5h://"];
+    let lower = url.to_ascii_lowercase();
+    let ok = SCHEMES.iter().any(|scheme| {
+        lower.starts_with(scheme)
+            && lower[scheme.len()..].split('/').next().map(|h| !h.is_empty()).unwrap_or(false)
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err("invalid proxy URL (use http://, https://, socks5:// or socks5h:// with a host)".into())
+    }
+}
+
+/// Normalize values from env vars / registry into a proxy URL.
+fn normalize_url(raw: &str) -> Option<String> {
+    let v = raw.trim().trim_matches('"').trim();
+    if v.is_empty() {
+        return None;
+    }
+    if v.to_ascii_lowercase().contains("://") {
+        Some(v.to_string())
+    } else if v.split_once(':').map(|(_, port)| port.parse::<u16>().is_ok()).unwrap_or(false) {
+        // A bare `host:port` from Windows registry / env vars is an HTTP proxy by convention.
+        Some(format!("http://{}", v))
+    } else {
+        None
+    }
+}
+
+/// Environment variables commonly used by proxy clients, most specific first.
+fn env_candidates() -> Vec<ProxyCandidate> {
+    const KEYS: [&str; 6] = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ];
+    let mut out = Vec::new();
+    for key in KEYS {
+        if let Some(value) = std::env::var(key).ok().and_then(|v| normalize_url(&v)) {
+            if !out.iter().any(|c: &ProxyCandidate| c.url == value) {
+                out.push(ProxyCandidate {
+                    url: value,
+                    source: format!("env {}", key),
+                    source_kind: "env",
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Read the WinINET proxy from the registry without flashing a console window.
+#[cfg(target_os = "windows")]
+fn windows_system_proxy() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    fn query(name: &str) -> Option<String> {
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+                "/v",
+                name,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // `reg query` prints e.g. `    ProxyServer    REG_SZ    http=host:port;https=host:port`.
+        text.lines().find_map(|line| {
+            let mut parts = line.split_whitespace();
+            while let Some(part) = parts.next() {
+                if part.starts_with("REG_") {
+                    return parts
+                        .next()
+                        .map(|v| v.trim_matches('"').to_string())
+                        .filter(|v| !v.is_empty());
+                }
+            }
+            None
+        })
+    }
+
+    // REG_DWORD is printed as 0x1 when enabled.
+    match query("ProxyEnable").as_deref() {
+        Some("1") | Some("0x1") => {}
+        _ => return None,
+    }
+    let raw = query("ProxyServer")?;
+    // Windows often stores `http=host:port;https=host:port`; prefer the HTTPS entry.
+    let pick = raw
+        .split(';')
+        .find_map(|part| part.strip_prefix("https="))
+        .or_else(|| raw.split(';').find_map(|part| part.strip_prefix("http=")))
+        .unwrap_or(&raw);
+    normalize_url(pick)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn windows_system_proxy() -> Option<String> {
+    None
+}
+
+/// Common local proxy ports. `probe_scheme` is tried first, then the alternate scheme,
+/// because some clients expose the same port as either HTTP or SOCKS5.
+const LOCAL_PORTS: &[(u16, &str, &str)] = &[
+    (7890, "http", "socks5"),   // Clash / Mihomo default mixed port
+    (7891, "http", "socks5"),
+    (7892, "http", "socks5"),
+    (7897, "http", "socks5"),   // Clash Verge mixed port
+    (1080, "socks5", "http"),   // Shadowsocks / V2Ray default
+    (1081, "socks5", "http"),
+    (10808, "http", "socks5"),  // V2RayN HTTP
+    (10809, "socks5", "http"),  // V2RayN SOCKS
+    (8080, "http", "socks5"),
+    (8888, "http", "socks5"),
+    (8118, "http", "socks5"),   // Privoxy
+    (3128, "http", "socks5"),   // Squid
+];
+
+async fn probe_http(addr: SocketAddr) -> bool {
+    let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        Ok(Ok(s)) => s,
+        _ => return false,
+    };
+    let request = b"GET http://api.steampowered.com/ HTTP/1.1\r\nHost: api.steampowered.com\r\nProxy-Connection: Close\r\n\r\n";
+    if timeout(CONNECT_TIMEOUT, stream.write_all(request)).await.is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    match timeout(CONNECT_TIMEOUT, stream.read(&mut buf)).await {
+        Ok(Ok(n)) if n > 0 => buf[..n].starts_with(b"HTTP/"),
+        _ => false,
+    }
+}
+
+async fn probe_socks5(addr: SocketAddr) -> bool {
+    let mut stream = match timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+        Ok(Ok(s)) => s,
+        _ => return false,
+    };
+    if timeout(CONNECT_TIMEOUT, stream.write_all(&[0x05, 0x01, 0x00])).await.is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 2];
+    match timeout(CONNECT_TIMEOUT, stream.read_exact(&mut buf)).await {
+        Ok(Ok(_)) => buf == [0x05, 0x00],
+        _ => false,
+    }
+}
+
+async fn probe(port: u16, first: &str, second: &str) -> Option<(String, String)> {
+    let addr = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+    for scheme in [first, second] {
+        let ok = if scheme == "socks5" {
+            probe_socks5(addr).await
+        } else {
+            probe_http(addr).await
+        };
+        if ok {
+            return Some((format!("{}://127.0.0.1:{}", scheme, port), format!("local port {}", port)));
+        }
+    }
+    None
+}
+
+/// Discover usable proxies. Fast: local ports are probed concurrently with a short timeout.
+pub async fn detect() -> Vec<ProxyCandidate> {
+    let mut out = env_candidates();
+
+    if let Some(url) = windows_system_proxy() {
+        if !out.iter().any(|c| c.url == url) {
+            out.push(ProxyCandidate {
+                url,
+                source: "Windows system".to_string(),
+                source_kind: "system",
+            });
+        }
+    }
+
+    let mut probes = Vec::new();
+    for (port, first, second) in LOCAL_PORTS {
+        probes.push(tokio::spawn(async move { probe(*port, first, second).await }));
+    }
+    for task in probes {
+        if let Ok(Some((url, source))) = task.await {
+            if !out.iter().any(|c| c.url == url) {
+                out.push(ProxyCandidate { url, source, source_kind: "local" });
+            }
+        }
+    }
+    out
+}
+
+/// Build the view shown by `/api/proxy`.
+pub async fn view(store: &LocalAccountStore) -> ProxyView {
+    let mode = load_mode(store);
+    let proxy = saved_url(store);
+    let detected = detect().await;
+    let recommended = detected.first().map(|c| c.url.clone()).unwrap_or_default();
+
+    let active = match mode {
+        ProxyMode::Off => String::new(),
+        ProxyMode::Manual => {
+            if proxy.is_empty() { recommended.clone() } else { proxy.clone() }
+        }
+        ProxyMode::Auto => recommended.clone(),
+    };
+
+    ProxyView {
+        mode: mode.as_str(),
+        proxy,
+        detected,
+        recommended,
+        active,
+    }
+}
+
+/// Decide what the login algorithm should use, based on the saved mode.
+pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
+    match load_mode(store) {
+        ProxyMode::Off => ResolvedProxy::Direct,
+        ProxyMode::Manual => {
+            let url = saved_url(store);
+            if url.is_empty() {
+                // Manual mode with no URL behaves like auto rather than silently failing.
+                let detected = detect().await;
+                detected
+                    .first()
+                    .map(|c| ResolvedProxy::Use(c.url.clone()))
+                    .unwrap_or(ResolvedProxy::System)
+            } else {
+                ResolvedProxy::Use(url)
+            }
+        }
+        ProxyMode::Auto => {
+            let detected = detect().await;
+            detected
+                .first()
+                .map(|c| ResolvedProxy::Use(c.url.clone()))
+                .unwrap_or(ResolvedProxy::System)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_parse_and_serialize() {
+        assert_eq!(ProxyMode::parse("MANUAL"), ProxyMode::Manual);
+        assert_eq!(ProxyMode::parse("off"), ProxyMode::Off);
+        assert_eq!(ProxyMode::parse("whatever"), ProxyMode::Auto);
+        assert_eq!(ProxyMode::Auto.as_str(), "auto");
+    }
+
+    #[test]
+    fn validate_urls() {
+        assert!(validate_url("http://127.0.0.1:7890").is_ok());
+        assert!(validate_url("socks5://127.0.0.1:1080").is_ok());
+        assert!(validate_url("127.0.0.1:7890").is_err());
+        assert!(validate_url("http://").is_err());
+    }
+}
