@@ -3,6 +3,7 @@
 //! Exposes account CRUD and a login trigger that calls the shared `steam-login` algorithm.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,13 +11,16 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use steam_login::{decrypt_sda, encrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin};
+use steam_login::{
+    decrypt_sda, encrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin,
+};
 use tower_http::services::ServeDir;
 
+use crate::inventory;
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
-use crate::update;
-use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
+use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
 use crate::store::{AccountView, LocalAccountStore};
+use crate::update;
 
 /// Shared application state.
 #[derive(Clone)]
@@ -61,7 +65,10 @@ pub struct ApiMsg {
 }
 
 fn msg(ok: bool, message: impl Into<String>) -> Json<ApiMsg> {
-    Json(ApiMsg { ok, message: message.into() })
+    Json(ApiMsg {
+        ok,
+        message: message.into(),
+    })
 }
 
 pub fn router(store: Arc<LocalAccountStore>) -> Router {
@@ -72,6 +79,13 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/accounts/:id/code", get(account_code))
+        .route("/api/accounts/:id/inventory", get(account_inventory))
+        .route(
+            "/api/accounts/:id/inventory/refresh",
+            post(refresh_inventory),
+        )
+        .route("/api/inventory", get(list_inventory))
+        .route("/api/inventory/refresh-all", post(refresh_all_inventory))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
@@ -92,18 +106,15 @@ async fn list_accounts(State(st): State<AppState>) -> Result<Json<Vec<AccountVie
     }
 }
 
-async fn add_account(
-    State(st): State<AppState>,
-    Json(input): Json<AddAccountInput>,
-) -> Response {
+async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInput>) -> Response {
     let sda_input = input.sda.trim();
 
     // Two accepted forms for the SDA field:
     //   1. Plaintext JSON (e.g. maFile contents with "shared_secret") -> encrypt locally.
     //   2. Already-encrypted base64 ciphertext (e.g. exported from another system) -> store as-is.
     // Detect by trying to parse the trimmed input as JSON.
-    let is_plain_json = !sda_input.is_empty()
-        && serde_json::from_str::<serde_json::Value>(sda_input).is_ok();
+    let is_plain_json =
+        !sda_input.is_empty() && serde_json::from_str::<serde_json::Value>(sda_input).is_ok();
 
     if !is_plain_json {
         // Already ciphertext (or empty): store verbatim, no encryption.
@@ -144,10 +155,7 @@ async fn add_account(
     }
 }
 
-async fn delete_account(
-    State(st): State<AppState>,
-    Path(id): Path<i64>,
-) -> Response {
+async fn delete_account(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     match st.store.delete(id) {
         Ok(_) => msg(true, "account deleted").into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
@@ -155,10 +163,7 @@ async fn delete_account(
 }
 
 /// Trigger a login for one account. Returns the safe outcome (token lengths only, never values).
-async fn login_account(
-    State(st): State<AppState>,
-    Path(id): Path<i64>,
-) -> Response {
+async fn login_account(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     let suser = match st.store.suser_by_id(id) {
         Ok(s) => s,
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
@@ -168,9 +173,7 @@ async fn login_account(
     // never hardcoded in the open-source login crate.
     let (salt, _) = match resolve_and_pin(&st.store) {
         Ok(v) => v,
-        Err(e) => {
-            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response()
-        }
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     };
 
     // Resolve the proxy according to the locally saved mode: auto-detect, manual URL, or off.
@@ -190,7 +193,11 @@ async fn login_account(
     ) {
         Ok(l) => l,
         Err(e) => {
-            return (StatusCode::BAD_REQUEST, msg(false, format!("proxy error: {}", e))).into_response()
+            return (
+                StatusCode::BAD_REQUEST,
+                msg(false, format!("proxy error: {}", e)),
+            )
+                .into_response()
         }
     };
     match login.login(&suser).await {
@@ -212,17 +219,18 @@ async fn login_account(
             });
             Json(body).into_response()
         }
-        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("login failed: {}", e))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            msg(false, format!("login failed: {}", e)),
+        )
+            .into_response(),
     }
 }
 
 /// Generate the current Steam Guard 2FA code for one account, locally.
 /// Decrypts the stored SDA with the local salt to obtain shared_secret, then computes TOTP.
 /// Returns the code and the remaining seconds in the 30-second period for a UI countdown.
-async fn account_code(
-    State(st): State<AppState>,
-    Path(id): Path<i64>,
-) -> Response {
+async fn account_code(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     let suser = match st.store.suser_by_id(id) {
         Ok(s) => s,
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
@@ -241,14 +249,20 @@ async fn account_code(
     let sda = match decrypt_sda(&cred.sda, &suser, &salt) {
         Ok(v) => v,
         Err(e) => {
-            return (StatusCode::BAD_REQUEST, msg(false, format!("SDA decrypt failed: {}", e)))
+            return (
+                StatusCode::BAD_REQUEST,
+                msg(false, format!("SDA decrypt failed: {}", e)),
+            )
                 .into_response()
         }
     };
     let shared_secret = match sda.get("shared_secret").and_then(|v| v.as_str()) {
         Some(s) => s,
         None => {
-            return (StatusCode::BAD_REQUEST, msg(false, "SDA missing shared_secret"))
+            return (
+                StatusCode::BAD_REQUEST,
+                msg(false, "SDA missing shared_secret"),
+            )
                 .into_response()
         }
     };
@@ -266,9 +280,113 @@ async fn account_code(
             });
             Json(body).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, msg(false, format!("code generation failed: {}", e)))
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            msg(false, format!("code generation failed: {}", e)),
+        )
             .into_response(),
     }
+}
+
+/// Cached inventory overview for every account. The UI merges this with `/api/accounts`.
+async fn list_inventory(State(st): State<AppState>) -> Response {
+    match st.store.inventory_summaries() {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Cached inventory summary and item list for one account.
+async fn account_inventory(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    let summary = match st.store.inventory_summary(id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    let items = match st.store.inventory_items(id) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    Json(serde_json::json!({ "ok": true, "summary": summary, "items": items })).into_response()
+}
+
+/// Refresh one account's CS2 inventory from Steam and cache it locally.
+async fn refresh_inventory(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    let cred = match st.store.credential_by_id(id) {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    };
+    match inventory::refresh_account(st.store.clone(), id).await {
+        Ok(snapshot) => {
+            let summary = st.store.inventory_summary(id).ok().flatten();
+            Json(serde_json::json!({
+                "ok": true,
+                "message": "inventory refreshed and cached locally",
+                "summary": summary,
+                "total_items": snapshot.total_items,
+                "tradable_items": snapshot.tradable_items,
+            }))
+            .into_response()
+        }
+        Err(e) => {
+            let _ = st.store.mark_inventory_error(id, &cred.steamid, &e);
+            (
+                StatusCode::BAD_GATEWAY,
+                msg(false, format!("inventory refresh failed: {}", e)),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// Refresh all accounts sequentially with a small delay to avoid hammering Steam.
+async fn refresh_all_inventory(State(st): State<AppState>) -> Response {
+    let accounts = match st.store.list() {
+        Ok(list) => list,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    if accounts.is_empty() {
+        return msg(true, "no accounts to refresh").into_response();
+    }
+
+    let mut results = Vec::new();
+    let mut ok_count = 0usize;
+    let mut failed_count = 0usize;
+    for (idx, account) in accounts.iter().enumerate() {
+        if idx > 0 {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        match inventory::refresh_account(st.store.clone(), account.id).await {
+            Ok(snapshot) => {
+                ok_count += 1;
+                results.push(serde_json::json!({
+                    "account_id": account.id,
+                    "suser": account.suser,
+                    "ok": true,
+                    "total_items": snapshot.total_items,
+                    "tradable_items": snapshot.tradable_items,
+                }));
+            }
+            Err(e) => {
+                failed_count += 1;
+                let _ = st
+                    .store
+                    .mark_inventory_error(account.id, &account.steamid, &e);
+                results.push(serde_json::json!({
+                    "account_id": account.id,
+                    "suser": account.suser,
+                    "ok": false,
+                    "error": e,
+                }));
+            }
+        }
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "message": format!("inventory refresh finished: {} ok, {} failed", ok_count, failed_count),
+        "results": results,
+    }))
+    .into_response()
 }
 
 /// Show salt metadata only (source + length), never the value itself.
@@ -280,10 +398,7 @@ async fn get_salt(State(st): State<AppState>) -> Response {
 }
 
 /// Save (or clear) the user's private salt locally. Nothing is uploaded.
-async fn set_salt(
-    State(st): State<AppState>,
-    Json(input): Json<SaltInput>,
-) -> Response {
+async fn set_salt(State(st): State<AppState>, Json(input): Json<SaltInput>) -> Response {
     match set_custom_salt(&st.store, &input.salt) {
         Ok(_) => {
             let body = serde_json::json!({
@@ -309,10 +424,7 @@ async fn get_lang(State(st): State<AppState>) -> Response {
 }
 
 /// Persist the UI language preference locally (never uploaded).
-async fn set_lang(
-    State(st): State<AppState>,
-    Json(input): Json<LangInput>,
-) -> Response {
+async fn set_lang(State(st): State<AppState>, Json(input): Json<LangInput>) -> Response {
     if input.lang != "en" && input.lang != "zh" {
         return (StatusCode::BAD_REQUEST, msg(false, "unsupported language")).into_response();
     }
@@ -329,15 +441,16 @@ async fn get_proxy(State(st): State<AppState>) -> Response {
 }
 
 /// Save (or clear) the proxy URL and mode locally. Nothing is uploaded.
-async fn set_proxy(
-    State(st): State<AppState>,
-    Json(input): Json<ProxyInput>,
-) -> Response {
+async fn set_proxy(State(st): State<AppState>, Json(input): Json<ProxyInput>) -> Response {
     let url = input.proxy.trim().to_string();
     let mode = match input.mode.as_deref() {
         Some(m) => ProxyMode::parse(m),
         None => {
-            if url.is_empty() { ProxyMode::Auto } else { ProxyMode::Manual }
+            if url.is_empty() {
+                ProxyMode::Auto
+            } else {
+                ProxyMode::Manual
+            }
         }
     };
 
@@ -347,7 +460,11 @@ async fn set_proxy(
         }
     }
     if mode == ProxyMode::Manual && url.is_empty() {
-        return (StatusCode::BAD_REQUEST, msg(false, "manual mode needs a proxy URL")).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            msg(false, "manual mode needs a proxy URL"),
+        )
+            .into_response();
     }
 
     if let Err(e) = proxy::save_mode(&st.store, mode) {

@@ -45,6 +45,7 @@
   th { color:var(--mut); font-weight:500; font-size:12px; }
   .pill { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; }
   .pill.ok { background:rgba(63,185,80,.15); color:var(--ok); }
+  .pill.bad { background:rgba(248,81,73,.15); color:var(--bad); }
   .pill.off { background:rgba(139,148,158,.15); color:var(--mut); }
   .msg { margin-top:10px; font-size:13px; min-height:18px; }
   .msg.ok { color:var(--ok); } .msg.bad { color:var(--bad); }
@@ -122,18 +123,22 @@
           <div class="toolbar">
             <button id="btn-add-open" data-i18n="btn_add_open"></button>
             <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
+            <button class="ghost" id="btn-refresh-inventory" data-i18n="btn_refresh_inventory"></button>
           </div>
         </div>
         <table id="tbl">
           <thead>
             <tr>
               <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
-              <th data-i18n="th_cred"></th><th>Cookie</th><th data-i18n="th_updated"></th><th data-i18n="th_action"></th>
+              <th data-i18n="th_inventory"></th><th data-i18n="th_tradable"></th>
+              <th data-i18n="th_inventory_refreshed"></th><th data-i18n="th_inventory_status"></th>
+              <th data-i18n="th_action"></th>
             </tr>
           </thead>
           <tbody id="tbody"></tbody>
         </table>
         <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
+        <div class="note" data-i18n="note_inventory"></div>
       </div>
       <div id="login-msg" class="msg"></div>
     </section>
@@ -225,6 +230,27 @@
   </div>
 </div>
 
+<div id="inventory-modal" class="modal-mask" hidden>
+  <div class="modal" style="width:min(860px, 100%)">
+    <h2 data-i18n="h_inventory"></h2>
+    <div id="inventory-status" class="proxy-status"></div>
+    <table style="margin-top:12px">
+      <thead>
+        <tr>
+          <th data-i18n="th_item"></th><th data-i18n="th_type"></th>
+          <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
+          <th data-i18n="th_marketable"></th>
+        </tr>
+      </thead>
+      <tbody id="inventory-tbody"></tbody>
+    </table>
+    <div id="inventory-msg" class="msg"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="btn-inventory-cancel" data-i18n="btn_cancel"></button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
@@ -243,7 +269,7 @@ const I18N = {
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
     note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
     h_update: 'Software update', btn_update_check: 'Check for updates', btn_update_install: 'Update now & restart',
-    note_update: 'Versions are release tags (v0.1.1, v0.1.2 ...). The client compares its compiled version with the latest GitHub tag; the downloaded EXE is SHA256-verified before it replaces the running one.',
+    note_update: 'Versions are release tags (v0.1.1, v0.1.2, v0.1.3 ...). The client compares its compiled version with the latest GitHub tag; the downloaded EXE is SHA256-verified before it replaces the running one.',
     update_current: 'Current version: {v}', update_latest: 'Latest version: {v} · published {time}',
     update_available: 'A newer Steamtop.exe is available ({n} bytes).', update_none: 'You are up to date.',
     update_check_ing: 'Checking GitHub for the published build...', update_install_ing: 'Downloading, verifying and installing...',
@@ -263,6 +289,19 @@ const I18N = {
     proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
     err_manual_proxy: 'Enter a proxy URL first, or click "Use detected"',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
+    btn_refresh_inventory: 'Refresh inventory',
+    th_inventory: 'Items', th_tradable: 'Tradable', th_inventory_refreshed: 'Inventory updated',
+    th_inventory_status: 'Status', note_inventory: 'Inventory is read directly from Steam with your saved Cookie, cached in Steamtop.db. No prices or orders are touched.',
+    inv_none: 'not loaded', inv_status_ok: 'ok', inv_status_error: 'error', inv_status_never: 'never',
+    inv_detail: 'Details', inv_refresh_short: 'Stock', h_inventory: 'Inventory details',
+    th_item: 'Item', th_type: 'Type', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
+    msg_inv_refresh_ing: 'Refreshing inventory for account #{id}...',
+    msg_inv_refresh_ok: 'Inventory refreshed: {n} items, {t} tradable.',
+    msg_inv_refresh_fail: 'Inventory refresh failed: {e}',
+    msg_inv_refresh_all_ing: 'Refreshing inventory for all accounts (sequential, with delay)...',
+    msg_inv_refresh_all_ok: '{msg}',
+    msg_inv_detail_fail: 'Could not load inventory details: {e}',
+    msg_inv_empty: 'No cached inventory items. Click "Stock" to refresh this account.',
     empty: 'No accounts yet. Click "Add account" to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
     login: 'Login', del: 'Delete', code: '2FA code',
@@ -295,7 +334,7 @@ const I18N = {
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
     h_update: '软件更新', btn_update_check: '检查更新', btn_update_install: '立即更新并重启',
-    note_update: '版本号就是 GitHub Release 的 tag（v0.1.1、v0.1.2 ...）。客户端拿自己编译进去的版本和最新 tag 对比；下载后先校验 SHA256 再替换正在运行的 EXE。',
+    note_update: '版本号就是 GitHub Release 的 tag（v0.1.1、v0.1.2、v0.1.3 ...）。客户端拿自己编译进去的版本和最新 tag 对比；下载后先校验 SHA256 再替换正在运行的 EXE。',
     update_current: '当前版本：{v}', update_latest: '最新版本：{v} · 发布于 {time}',
     update_available: '发现新版 Steamtop.exe（{n} 字节）。', update_none: '已经是最新版。',
     update_check_ing: '正在向 GitHub 查询已发布版本...', update_install_ing: '正在下载、校验并安装...',
@@ -315,6 +354,19 @@ const I18N = {
     proxy_src_system: 'Windows 系统代理', proxy_src_local: '本地代理',
     err_manual_proxy: '请先填写代理地址，或点击“使用检测到的”',
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
+    btn_refresh_inventory: '刷新库存',
+    th_inventory: '库存数', th_tradable: '可交易', th_inventory_refreshed: '库存更新于',
+    th_inventory_status: '状态', note_inventory: '库存用本地保存的 Cookie 从 Steam 直接读取，并缓存在 Steamtop.db；不涉及估价，也不下单。',
+    inv_none: '未加载', inv_status_ok: '正常', inv_status_error: '失败', inv_status_never: '未同步',
+    inv_detail: '明细', inv_refresh_short: '库存', h_inventory: '库存明细',
+    th_item: '物品', th_type: '类型', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
+    msg_inv_refresh_ing: '正在刷新账号 #{id} 的库存...',
+    msg_inv_refresh_ok: '库存刷新完成：{n} 件，其中可交易 {t} 件。',
+    msg_inv_refresh_fail: '库存刷新失败：{e}',
+    msg_inv_refresh_all_ing: '正在逐个刷新所有账号库存（带间隔，避免太快）...',
+    msg_inv_refresh_all_ok: '{msg}',
+    msg_inv_detail_fail: '读取库存明细失败：{e}',
+    msg_inv_empty: '没有缓存的库存明细。点「库存」先刷新这个账号。',
     empty: '还没有账号，点「添加账号」开始使用。',
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
     login: '登录', del: '删除', code: '二次码',
@@ -400,32 +452,47 @@ async function api(url, options) {
 async function loadAccounts() {
   try {
     const list = await api('/api/accounts');
+    let invList = [];
+    try { invList = await api('/api/inventory'); } catch (e) { /* keep account list usable */ }
+    const invMap = new Map(invList.map(x => [x.account_id, x]));
+
     tbody.innerHTML = '';
     $('empty').style.display = list.length ? 'none' : 'block';
     for (const a of list) {
       const tr = document.createElement('tr');
-      const cred = (a.has_pwd ? '<span class="pill ok">' + t('pwd') + '</span> ' : '') +
-                   (a.has_sda ? '<span class="pill ok">' + t('sda') + '</span>' : '') ||
-                   '<span class="pill off">' + t('none') + '</span>';
-      const cookie = a.cookie_len > 0
-        ? '<span class="pill ok">' + t('saved_chars', {n:a.cookie_len}) + '</span>'
-        : '<span class="pill off">' + t('none') + '</span>';
+      const inv = invMap.get(a.id);
+      const hasCache = inv && (inv.status === 'ok' || inv.last_refresh_at);
+      const invCount = hasCache ? String(inv.total_items) : '<span class="pill off">' + t('inv_none') + '</span>';
+      const tradableCount = hasCache ? String(inv.tradable_items) : '<span class="pill off">' + t('inv_none') + '</span>';
+      const refreshedAt = inv && inv.last_refresh_at ? escapeHtml(inv.last_refresh_at) : '-';
+      let statusCell = '<span class="pill off">' + t('inv_status_never') + '</span>';
+      if (inv && inv.status === 'ok') statusCell = '<span class="pill ok">' + t('inv_status_ok') + '</span>';
+      if (inv && inv.status === 'error') {
+        const title = inv.last_error ? ' title="' + escapeHtml(inv.last_error) + '"' : '';
+        statusCell = '<span class="pill bad"' + title + '>' + t('inv_status_error') + '</span>';
+      }
+
       tr.innerHTML =
         '<td>' + a.id + '</td>' +
         '<td>' + escapeHtml(a.suser) + '</td>' +
         '<td>' + escapeHtml(a.steamid || '-') + '</td>' +
-        '<td>' + cred + '</td>' +
-        '<td>' + cookie + '</td>' +
-        '<td>' + escapeHtml(a.updated_at || '-') + '</td>' +
+        '<td>' + invCount + '</td>' +
+        '<td>' + tradableCount + '</td>' +
+        '<td>' + refreshedAt + '</td>' +
+        '<td>' + statusCell + '</td>' +
         '<td>' +
           '<button class="ghost" data-code="' + a.id + '">' + t('code') + '</button> ' +
           '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
+          '<button class="ghost" data-invrefresh="' + a.id + '">' + t('inv_refresh_short') + '</button> ' +
+          '<button class="ghost" data-inventory="' + a.id + '">' + t('inv_detail') + '</button> ' +
           '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
         '</td>';
       tbody.appendChild(tr);
     }
     tbody.querySelectorAll('[data-code]').forEach(b => b.onclick = () => showCode(b.getAttribute('data-code'), b));
     tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
+    tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
+    tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
     tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
@@ -434,6 +501,77 @@ async function loadAccounts() {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function openInventoryModal() { $('inventory-modal').hidden = false; }
+function closeInventoryModal() { $('inventory-modal').hidden = true; setMsg($('inventory-msg'), '', true); }
+
+async function showInventory(id) {
+  openInventoryModal();
+  $('inventory-status').innerHTML = '';
+  $('inventory-tbody').innerHTML = '';
+  setMsg($('inventory-msg'), '', true);
+  try {
+    const data = await api('/api/accounts/' + id + '/inventory');
+    const s = data.summary;
+    if (s) {
+      let statusText = t('inv_status_never');
+      if (s.status === 'ok') statusText = t('inv_status_ok');
+      if (s.status === 'error') statusText = t('inv_status_error') + (s.last_error ? ' · ' + escapeHtml(s.last_error) : '');
+      $('inventory-status').innerHTML =
+        '<div>' + t('th_inventory') + ': ' + s.total_items + ' · ' + t('th_tradable') + ': ' + s.tradable_items + '</div>' +
+        '<div>' + t('th_inventory_refreshed') + ': ' + escapeHtml(s.last_refresh_at || '-') + ' · ' + t('th_inventory_status') + ': ' + statusText + '</div>';
+    }
+    const itbody = $('inventory-tbody');
+    itbody.innerHTML = '';
+    if (!data.items || !data.items.length) {
+      itbody.innerHTML = '<tr><td colspan="5" class="empty">' + t('msg_inv_empty') + '</td></tr>';
+      return;
+    }
+    for (const item of data.items) {
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
+        '<td>' + escapeHtml(item.item_type || '-') + '</td>' +
+        '<td>' + item.amount + '</td>' +
+        '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
+        '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
+      itbody.appendChild(tr);
+    }
+  } catch (e) {
+    setMsg($('inventory-msg'), t('msg_inv_detail_fail', {e:e.message}), false);
+  }
+}
+
+async function doRefreshInventory(id, btn) {
+  const original = btn.textContent;
+  btn.disabled = true;
+  setMsg($('login-msg'), t('msg_inv_refresh_ing', {id:id}), true);
+  try {
+    const res = await api('/api/accounts/' + id + '/inventory/refresh', { method:'POST' });
+    setMsg($('login-msg'), t('msg_inv_refresh_ok', {n:res.total_items, t:res.tradable_items}), true);
+  } catch (e) {
+    setMsg($('login-msg'), t('msg_inv_refresh_fail', {e:e.message}), false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+    await loadAccounts();
+  }
+}
+
+async function refreshAllInventory() {
+  const btn = $('btn-refresh-inventory');
+  btn.disabled = true;
+  setMsg($('login-msg'), t('msg_inv_refresh_all_ing'), true);
+  try {
+    const res = await api('/api/inventory/refresh-all', { method:'POST' });
+    setMsg($('login-msg'), t('msg_inv_refresh_all_ok', {msg:res.message}), true);
+  } catch (e) {
+    setMsg($('login-msg'), t('msg_inv_refresh_fail', {e:e.message}), false);
+  } finally {
+    btn.disabled = false;
+    await loadAccounts();
+  }
 }
 
 let codeTimer = null;
@@ -692,10 +830,17 @@ $('add-modal').addEventListener('click', (e) => {
   if (e.target === $('add-modal')) closeAddModal();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('add-modal').hidden) closeAddModal();
+  if (e.key !== 'Escape') return;
+  if (!$('add-modal').hidden) closeAddModal();
+  else if (!$('inventory-modal').hidden) closeInventoryModal();
 });
 $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
+$('btn-refresh-inventory').onclick = refreshAllInventory;
+$('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
+$('inventory-modal').addEventListener('click', (e) => {
+  if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;
+});
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
 $('btn-salt-clear').onclick = () => saveSalt('');
 $('btn-proxy-save').onclick = () => {

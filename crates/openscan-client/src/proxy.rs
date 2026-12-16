@@ -407,8 +407,8 @@ async fn auto_choice(store: &LocalAccountStore) -> ResolvedProxy {
         .unwrap_or(ResolvedProxy::Direct)
 }
 
-/// Decide what the login algorithm should use, based on the saved mode.
-pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
+/// Decide which proxy the local client should use. Shared by login and inventory reads.
+pub async fn resolve(store: &LocalAccountStore) -> ResolvedProxy {
     match load_mode(store) {
         ProxyMode::Off => ResolvedProxy::Direct,
         ProxyMode::Manual => {
@@ -422,6 +422,11 @@ pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
         }
         ProxyMode::Auto => auto_choice(store).await,
     }
+}
+
+/// Backwards-compatible name used by the login flow.
+pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
+    resolve(store).await
 }
 
 #[cfg(test)]

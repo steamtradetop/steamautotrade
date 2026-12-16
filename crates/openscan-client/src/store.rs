@@ -27,6 +27,50 @@ pub struct AccountView {
     pub updated_at: String,
 }
 
+/// Safe per-account inventory overview cached in SQLite.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct InventorySummary {
+    pub account_id: i64,
+    pub steamid: String,
+    pub appid: i64,
+    pub contextid: i64,
+    pub total_items: i64,
+    pub tradable_items: i64,
+    /// `never` / `ok` / `error`.
+    pub status: String,
+    pub last_error: String,
+    pub last_refresh_at: String,
+}
+
+/// Safe inventory item view. Raw Steam JSON is kept locally but never returned to the UI.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct InventoryItem {
+    pub assetid: String,
+    pub classid: String,
+    pub instanceid: String,
+    pub name: String,
+    pub market_name: String,
+    pub item_type: String,
+    pub amount: i64,
+    pub tradable: bool,
+    pub marketable: bool,
+    pub icon_url: String,
+    /// Kept in the local SQLite only; never serialized to the Web UI.
+    #[serde(skip_serializing)]
+    pub raw_json: String,
+}
+
+/// Parsed inventory snapshot written to the local database in one transaction.
+#[derive(Debug, Clone)]
+pub struct InventorySnapshot {
+    pub steamid: String,
+    pub appid: i64,
+    pub contextid: i64,
+    pub total_items: i64,
+    pub tradable_items: i64,
+    pub items: Vec<InventoryItem>,
+}
+
 fn now_str() -> String {
     Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -50,15 +94,51 @@ impl LocalAccountStore {
              CREATE TABLE IF NOT EXISTS app_config (
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
-             );",
+             );
+             CREATE TABLE IF NOT EXISTS inventory_summary (
+                account_id      INTEGER PRIMARY KEY,
+                steamid         TEXT NOT NULL DEFAULT '',
+                appid           INTEGER NOT NULL DEFAULT 730,
+                contextid       INTEGER NOT NULL DEFAULT 2,
+                total_items     INTEGER NOT NULL DEFAULT 0,
+                tradable_items  INTEGER NOT NULL DEFAULT 0,
+                status          TEXT NOT NULL DEFAULT 'never',
+                last_error      TEXT NOT NULL DEFAULT '',
+                last_refresh_at TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS inventory_item (
+                account_id INTEGER NOT NULL,
+                appid      INTEGER NOT NULL,
+                contextid  INTEGER NOT NULL,
+                assetid    TEXT NOT NULL,
+                classid    TEXT NOT NULL DEFAULT '',
+                instanceid TEXT NOT NULL DEFAULT '',
+                name       TEXT NOT NULL DEFAULT '',
+                market_name TEXT NOT NULL DEFAULT '',
+                item_type  TEXT NOT NULL DEFAULT '',
+                amount     INTEGER NOT NULL DEFAULT 1,
+                tradable   INTEGER NOT NULL DEFAULT 0,
+                marketable INTEGER NOT NULL DEFAULT 0,
+                icon_url   TEXT NOT NULL DEFAULT '',
+                raw_json   TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (account_id, appid, contextid, assetid)
+             );
+             CREATE INDEX IF NOT EXISTS idx_inventory_item_account
+                ON inventory_item(account_id);",
         )
         .map_err(|e| format!("failed to init schema: {}", e))?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
     }
 
     /// Read a local config value (e.g. the user's private SDA salt).
     pub fn get_config(&self, key: &str) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT value FROM app_config WHERE key = ?1",
             params![key],
@@ -70,7 +150,10 @@ impl LocalAccountStore {
 
     /// Write a local config value. Never uploaded; stays in this SQLite file.
     pub fn set_config(&self, key: &str, value: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute(
             "INSERT INTO app_config (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -82,7 +165,10 @@ impl LocalAccountStore {
 
     /// Remove a local config value (used to clear the custom salt).
     pub fn remove_config(&self, key: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute("DELETE FROM app_config WHERE key = ?1", params![key])
             .map_err(|e| format!("failed to remove config '{}': {}", key, e))?;
         Ok(())
@@ -91,7 +177,10 @@ impl LocalAccountStore {
     /// The first (lowest id) account name. Used as a stable base for deriving the default salt,
     /// so a reinstall / machine change with the same account reproduces the same salt.
     pub fn first_suser(&self) -> Result<Option<String>, String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT suser FROM steam_user_trade ORDER BY id LIMIT 1",
             [],
@@ -103,7 +192,10 @@ impl LocalAccountStore {
 
     /// List all accounts in a safe view (secrets redacted).
     pub fn list(&self) -> Result<Vec<AccountView>, String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         let mut stmt = conn
             .prepare("SELECT id, suser, steamid, pwd, sda, cookie, updated_at FROM steam_user_trade ORDER BY id")
             .map_err(|e| format!("failed to prepare list query: {}", e))?;
@@ -135,7 +227,10 @@ impl LocalAccountStore {
         if suser.trim().is_empty() {
             return Err("suser must not be empty".into());
         }
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute(
             "INSERT INTO steam_user_trade (suser, pwd, sda, updated_at) VALUES (?1, ?2, ?3, ?4)",
             params![suser.trim(), pwd, sda, now_str()],
@@ -147,7 +242,10 @@ impl LocalAccountStore {
     /// Update the stored SDA ciphertext for an account. Used right after insertion to
     /// back-fill the encrypted form of a plaintext JSON the user pasted in the UI.
     pub fn update_sda(&self, id: i64, sda: &str) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute(
             "UPDATE steam_user_trade SET sda = ?1, updated_at = ?2 WHERE id = ?3",
             params![sda, now_str(), id],
@@ -158,19 +256,36 @@ impl LocalAccountStore {
 
     /// Delete an account by row id.
     pub fn delete(&self, id: i64) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         let changed = conn
             .execute("DELETE FROM steam_user_trade WHERE id = ?1", params![id])
             .map_err(|e| format!("failed to delete account: {}", e))?;
         if changed == 0 {
             return Err(format!("account id {} not found", id));
         }
+        // Foreign keys are not enabled on every SQLite build; clean cached rows explicitly.
+        conn.execute(
+            "DELETE FROM inventory_item WHERE account_id = ?1",
+            params![id],
+        )
+        .map_err(|e| format!("failed to delete cached inventory items: {}", e))?;
+        conn.execute(
+            "DELETE FROM inventory_summary WHERE account_id = ?1",
+            params![id],
+        )
+        .map_err(|e| format!("failed to delete cached inventory summary: {}", e))?;
         Ok(())
     }
 
     /// Resolve a row id to its account name (for id-based login).
     pub fn suser_by_id(&self, id: i64) -> Result<String, String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT suser FROM steam_user_trade WHERE id = ?1",
             params![id],
@@ -178,12 +293,243 @@ impl LocalAccountStore {
         )
         .map_err(|e| format!("account id {} not found: {}", id, e))
     }
+
+    /// Load full credentials by account id. Used by inventory refresh, which needs the
+    /// saved Cookie but never returns it through the Web API.
+    pub fn credential_by_id(&self, id: i64) -> Result<AccountCredential, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT id, steamid, pwd, sda, cookie FROM steam_user_trade WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(AccountCredential {
+                    row_id: r.get::<_, i64>(0)?.to_string(),
+                    steamid: r.get(1)?,
+                    password: r.get(2)?,
+                    sda: r.get(3)?,
+                    old_cookie: r.get(4)?,
+                })
+            },
+        )
+        .map_err(|e| format!("account id {} not found: {}", id, e))
+    }
+
+    /// All cached inventory overviews, keyed by local account id in the UI.
+    pub fn inventory_summaries(&self) -> Result<Vec<InventorySummary>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT account_id, steamid, appid, contextid, total_items, tradable_items,
+                        status, last_error, last_refresh_at
+                 FROM inventory_summary ORDER BY account_id",
+            )
+            .map_err(|e| format!("failed to prepare inventory summary query: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(InventorySummary {
+                    account_id: r.get(0)?,
+                    steamid: r.get(1)?,
+                    appid: r.get(2)?,
+                    contextid: r.get(3)?,
+                    total_items: r.get(4)?,
+                    tradable_items: r.get(5)?,
+                    status: r.get(6)?,
+                    last_error: r.get(7)?,
+                    last_refresh_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("failed to query inventory summaries: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read inventory summary row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// One cached inventory overview.
+    pub fn inventory_summary(&self, account_id: i64) -> Result<Option<InventorySummary>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT account_id, steamid, appid, contextid, total_items, tradable_items,
+                    status, last_error, last_refresh_at
+             FROM inventory_summary WHERE account_id = ?1",
+            params![account_id],
+            |r| {
+                Ok(InventorySummary {
+                    account_id: r.get(0)?,
+                    steamid: r.get(1)?,
+                    appid: r.get(2)?,
+                    contextid: r.get(3)?,
+                    total_items: r.get(4)?,
+                    tradable_items: r.get(5)?,
+                    status: r.get(6)?,
+                    last_error: r.get(7)?,
+                    last_refresh_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("failed to read inventory summary: {}", e))
+    }
+
+    /// Cached inventory items for the detail view.
+    pub fn inventory_items(&self, account_id: i64) -> Result<Vec<InventoryItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT assetid, classid, instanceid, name, market_name, item_type,
+                        amount, tradable, marketable, icon_url
+                 FROM inventory_item
+                WHERE account_id = ?1
+                ORDER BY name, assetid",
+            )
+            .map_err(|e| format!("failed to prepare inventory item query: {}", e))?;
+        let rows = stmt
+            .query_map(params![account_id], |r| {
+                let tradable: i64 = r.get(7)?;
+                let marketable: i64 = r.get(8)?;
+                Ok(InventoryItem {
+                    assetid: r.get(0)?,
+                    classid: r.get(1)?,
+                    instanceid: r.get(2)?,
+                    name: r.get(3)?,
+                    market_name: r.get(4)?,
+                    item_type: r.get(5)?,
+                    amount: r.get(6)?,
+                    tradable: tradable != 0,
+                    marketable: marketable != 0,
+                    icon_url: r.get(9)?,
+                    raw_json: String::new(),
+                })
+            })
+            .map_err(|e| format!("failed to query inventory items: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read inventory item row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// Replace one account's cached inventory in a single transaction.
+    pub fn save_inventory(
+        &self,
+        account_id: i64,
+        snapshot: &InventorySnapshot,
+    ) -> Result<(), String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start inventory tx: {}", e))?;
+        let refreshed_at = now_str();
+
+        tx.execute(
+            "DELETE FROM inventory_item WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("failed to clear inventory items: {}", e))?;
+        tx.execute(
+            "DELETE FROM inventory_summary WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("failed to clear inventory summary: {}", e))?;
+        tx.execute(
+            "INSERT INTO inventory_summary (
+                account_id, steamid, appid, contextid, total_items, tradable_items,
+                status, last_error, last_refresh_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'ok', '', ?7)",
+            params![
+                account_id,
+                snapshot.steamid,
+                snapshot.appid,
+                snapshot.contextid,
+                snapshot.total_items,
+                snapshot.tradable_items,
+                refreshed_at,
+            ],
+        )
+        .map_err(|e| format!("failed to save inventory summary: {}", e))?;
+
+        for item in &snapshot.items {
+            tx.execute(
+                "INSERT INTO inventory_item (
+                    account_id, appid, contextid, assetid, classid, instanceid,
+                    name, market_name, item_type, amount, tradable, marketable,
+                    icon_url, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    account_id,
+                    snapshot.appid,
+                    snapshot.contextid,
+                    item.assetid,
+                    item.classid,
+                    item.instanceid,
+                    item.name,
+                    item.market_name,
+                    item.item_type,
+                    item.amount,
+                    if item.tradable { 1 } else { 0 },
+                    if item.marketable { 1 } else { 0 },
+                    item.icon_url,
+                    item.raw_json,
+                    refreshed_at,
+                ],
+            )
+            .map_err(|e| format!("failed to save inventory item: {}", e))?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("failed to commit inventory tx: {}", e))
+    }
+
+    /// Mark the last inventory refresh as failed without destroying the previous counts.
+    pub fn mark_inventory_error(
+        &self,
+        account_id: i64,
+        steamid: &str,
+        error: &str,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute(
+            "INSERT INTO inventory_summary (
+                account_id, steamid, appid, contextid, total_items, tradable_items,
+                status, last_error, last_refresh_at
+             ) VALUES (?1, ?2, 730, 2, 0, 0, 'error', ?3, '')
+             ON CONFLICT(account_id) DO UPDATE SET
+                steamid = excluded.steamid,
+                status = 'error',
+                last_error = excluded.last_error",
+            params![account_id, steamid, error],
+        )
+        .map_err(|e| format!("failed to mark inventory error: {}", e))?;
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl AccountStore for LocalAccountStore {
     async fn load(&self, suser: &str) -> Result<AccountCredential, String> {
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id, steamid, pwd, sda, cookie FROM steam_user_trade WHERE suser = ?1",
             params![suser],
@@ -209,8 +555,13 @@ impl AccountStore for LocalAccountStore {
         reason: &str,
     ) -> Result<(), String> {
         let _ = reason; // reserved for audit trail
-        let id: i64 = row_id.parse().map_err(|e| format!("invalid row id '{}': {}", row_id, e))?;
-        let conn = self.conn.lock().map_err(|e| format!("db lock poisoned: {}", e))?;
+        let id: i64 = row_id
+            .parse()
+            .map_err(|e| format!("invalid row id '{}': {}", row_id, e))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute(
             "UPDATE steam_user_trade SET cookie = ?1, steamid = ?2, updated_at = ?3 WHERE id = ?4",
             params![new_cookie, steamid, now_str(), id],
@@ -226,11 +577,8 @@ mod tests {
 
     fn mem_store(name: &str) -> LocalAccountStore {
         // Use a unique temp file so tests don't share state and we exercise the real SQLite path.
-        let path = std::env::temp_dir().join(format!(
-            "openscan_test_{}_{}.db",
-            std::process::id(),
-            name
-        ));
+        let path =
+            std::env::temp_dir().join(format!("openscan_test_{}_{}.db", std::process::id(), name));
         let _ = std::fs::remove_file(&path);
         LocalAccountStore::open(path).unwrap()
     }
@@ -264,5 +612,66 @@ mod tests {
         let list = store.list().unwrap();
         assert!(list[0].cookie_len > 0);
         assert_eq!(list[0].steamid, "76561198");
+    }
+
+    #[test]
+    fn inventory_snapshot_roundtrip_and_cleanup() {
+        let store = mem_store("inventory_roundtrip");
+        let id = store.add("inv_user", "p", "s").unwrap();
+        let snapshot = InventorySnapshot {
+            steamid: "76561199".into(),
+            appid: 730,
+            contextid: 2,
+            total_items: 3,
+            tradable_items: 2,
+            items: vec![
+                InventoryItem {
+                    assetid: "1".into(),
+                    classid: "10".into(),
+                    instanceid: "0".into(),
+                    name: "AK-47 | Test".into(),
+                    market_name: "AK-47 | Test (Field-Tested)".into(),
+                    item_type: "Rifle".into(),
+                    amount: 2,
+                    tradable: true,
+                    marketable: true,
+                    icon_url: "http://example.invalid/icon.jpg".into(),
+                    raw_json: "{\"tradable\":1}".into(),
+                },
+                InventoryItem {
+                    assetid: "2".into(),
+                    classid: "11".into(),
+                    instanceid: "0".into(),
+                    name: "Case".into(),
+                    market_name: "Case".into(),
+                    item_type: "Base Grade Container".into(),
+                    amount: 1,
+                    tradable: false,
+                    marketable: true,
+                    icon_url: String::new(),
+                    raw_json: "{}".into(),
+                },
+            ],
+        };
+
+        store.save_inventory(id, &snapshot).unwrap();
+        let summary = store.inventory_summary(id).unwrap().unwrap();
+        assert_eq!(summary.status, "ok");
+        assert_eq!(summary.total_items, 3);
+        assert_eq!(summary.tradable_items, 2);
+        assert_eq!(store.inventory_items(id).unwrap().len(), 2);
+        assert_eq!(store.inventory_summaries().unwrap().len(), 1);
+
+        store
+            .mark_inventory_error(id, "76561199", "cookie expired")
+            .unwrap();
+        let failed = store.inventory_summary(id).unwrap().unwrap();
+        assert_eq!(failed.status, "error");
+        assert_eq!(failed.last_error, "cookie expired");
+        assert_eq!(failed.total_items, 3);
+
+        store.delete(id).unwrap();
+        assert!(store.inventory_summary(id).unwrap().is_none());
+        assert!(store.inventory_items(id).unwrap().is_empty());
     }
 }

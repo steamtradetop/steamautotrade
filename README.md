@@ -5,9 +5,9 @@
 [中文说明](README.zh-CN.md)
 
 > **Your data stays on your machine.** All local settings -- accounts, passwords, SDA, Cookies,
-> the SDA salt and the UI language -- are stored in one file, `Steamtop.db`, next to the executable.
-> **Nothing is uploaded.** Copy that single file to another computer and all your configuration
-> comes with it.
+> cached inventory snapshots, the SDA salt and the UI language -- are stored in one file,
+> `Steamtop.db`, next to the executable. **Nothing is uploaded.** Copy that single file to another
+> computer and all your configuration comes with it.
 
 ## Two-repo structure (dependency direction: private -> public)
 
@@ -25,6 +25,7 @@
 - **Monetary unit = fen (cents)**: `i64` fen end to end; convert on ingress (`svcbase::yuan_to_fen`), convert to yuan only for display.
 - **Scanning happens only on the client**: Cloudflare Workers bill by CPU time and have no long-running process; the Worker only receives uploads / persists to D1 / computes strategy / dispatches tasks.
 - **Cookies stay local**: login completes on the local machine; account Cookies are never uploaded to the center.
+- **Inventory snapshots stay local**: CS2 inventory is fetched directly from Steam with the local Cookie and cached in `Steamtop.db`; no prices or orders are involved.
 - **Trust via reproducible builds**: `scripts/reproducible-build.sh` emits source hashes of the open-source parts so anyone can verify that a binary was built from the declared sources.
 
 ## Layout
@@ -51,11 +52,18 @@ Accounts and cookies are stored in `Steamtop.db` next to the executable. Nothing
 the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
 and update time).
 
-In the browser, the left menu has only two entries: **Accounts** (the home page, showing just
-your account list) and **Settings** (network proxy, SDA salt and About). Adding an account opens
-a modal dialog, so the home page stays clean — later this list can carry inventory counts or
-other per-account data. Click **Login** to run the open-source Steam login flow, and the
-refreshed Cookie is written back to local SQLite.
+In the browser, the left menu has three entries: **Accounts** (the home page), **General
+settings** (software update, network proxy and SDA salt) and **About**. Adding an account opens
+a modal dialog, so the home page stays clean. Click **Login** to run the open-source Steam login
+flow, and the refreshed Cookie is written back to local SQLite.
+
+**Inventory snapshot (M2, read-only):** the home table now shows per-account **Items**,
+**Tradable**, **Inventory updated** and **Status**. Click **Stock** to refresh one account, or
+**Refresh inventory** to refresh all accounts sequentially. The client requests the CS2 inventory
+(`appid=730`, `contextid=2`) directly from Steam Community using the saved local Cookie, parses
+the JSON locally, and caches both the overview and item details in `Steamtop.db`. Click **Details**
+to inspect the cached inventory. The same proxy rules as login apply. This feature does not read
+third-party prices, place orders, or upload inventory data.
 
 **SDA input is plaintext JSON.** Paste the SDA as plaintext JSON (e.g. the contents of a maFile
 containing `shared_secret`). The client AES-encrypts it with the local salt *before* saving to
@@ -78,7 +86,7 @@ producing a ~3.3 MB exe. Building natively on Windows does not make it smaller; 
 compiler flags, not the host platform.
 
 **Self-update:** the Settings page has **Check for updates**. Every release carries a new tag
-(`v0.1.1`, `v0.1.2`, ...); the client compares its compiled version with the latest GitHub release
+(`v0.1.1`, `v0.1.2`, `v0.1.3`, ...); the client compares its compiled version with the latest GitHub release
 tag, so "latest" is unambiguous. **Update now & restart** downloads the new EXE, verifies its
 SHA256 against the `Steamtop.exe.sha256` file published in the same release, replaces the running
 file and restarts automatically. No GitHub API is used, so the check is not rate-limited.
@@ -89,7 +97,7 @@ If you leave it unset, a stable default is derived from your first account name 
 public seed, so a reinstall / machine change with the same account reproduces the same salt.
 If your SDA was exported from another system, set the salt that system used to encrypt it.
 
-**Network proxy.** Login talks to `api.steampowered.com`. The UI offers three modes:
+**Network proxy.** Login and inventory refresh talk to Steam. The UI offers three modes:
 **Auto detect** (default) checks the Windows system proxy and common local ports (Clash / Mihomo
 7890/7897, Shadowsocks 1080, V2RayN 10808/10809, Privoxy/Squid...), then uses the first working
 proxy. Environment variables are deliberately ignored, so a stale `HTTP_PROXY` can never take over
@@ -110,8 +118,9 @@ Building the Windows executable (maintainers; end users just get the `.exe`):
 # output: dist/Steamtop.exe -- copy this single file to a Windows PC and double-click
 ```
 
-This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open source) and the
-local-first deployment shape (A) in `07_架构设计.md`.
+This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open source), the local
+read-only part of F-501 (inventory snapshot) and the local-first deployment shape (A) in
+`07_架构设计.md`.
 
 ## Docs
 
