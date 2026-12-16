@@ -12,10 +12,10 @@ use openscan_client::web::router;
 
 fn default_db_path() -> PathBuf {
     // Store the database next to the executable, not in the (unpredictable) double-click cwd.
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openscan-client"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Steamtop"));
     exe.parent()
         .unwrap_or_else(|| std::path::Path::new("."))
-        .join("openscan.db")
+        .join("Steamtop.db")
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -71,7 +71,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (listener, port) = bind_local(preferred_port).await?;
 
     let url = format!("http://127.0.0.1:{}/", port);
-    println!("openscan-client listening on {}", url);
+    println!("Steamtop listening on {}", url);
     println!("db: {}", db.display());
     println!("Safe: service binds to localhost only; cookies stay on this machine.");
 

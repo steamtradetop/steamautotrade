@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The user-facing executable is named "Steamtop" (double-click Steamtop.exe).
+# The library crate name stays `openscan_client`, so internal `use` paths are unchanged.
+[[bin]]
+name = "Steamtop"
+path = "src/main.rs"
+
 [dependencies]
 svcbase = { path = "../svcbase" }
 protocol = { path = "../protocol" }

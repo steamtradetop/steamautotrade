@@ -37,11 +37,12 @@ scripts/             reproducible-build script
 
 ## Run the local client (M1: login & Cookie)
 
-The client is a single executable with an embedded Web UI. **Double-click `openscan-client.exe`
-and it just works** -- it starts a local service on `127.0.0.1` and opens your default browser
-automatically. No command line, no environment variables, no configuration files.
+The client is a single executable named **`Steamtop.exe`** with an embedded Web UI.
+**Double-click `Steamtop.exe` and it just works** -- it starts a local service on `127.0.0.1`
+and opens your default browser automatically. No command line, no environment variables,
+no configuration files.
 
-Accounts and cookies are stored in `openscan.db` next to the executable. Nothing is uploaded:
+Accounts and cookies are stored in `Steamtop.db` next to the executable. Nothing is uploaded:
 the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
 and update time).
 
@@ -49,7 +50,7 @@ In the browser: add an account (`suser` + password + encrypted SDA), click **Log
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
 
 **SDA salt (private, local only).** The salt used to decrypt SDA is never bundled with this
-open-source client. In the UI you can set your own salt (saved in `openscan.db`, never uploaded).
+open-source client. In the UI you can set your own salt (saved in `Steamtop.db`, never uploaded).
 If you leave it unset, a stable default is derived from your first account name plus a fixed
 public seed, so a reinstall / machine change with the same account reproduces the same salt.
 If your SDA was exported from another system, set the salt that system used to encrypt it.
@@ -60,7 +61,7 @@ If your SDA was exported from another system, set the salt that system used to e
 Building the Windows executable (maintainers; end users just get the `.exe`):
 ```bash
 ./scripts/build-windows.sh    # needs mingw-w64 + the windows-gnu Rust target
-# output: dist/openscan-client.exe -- copy this single file to a Windows PC and double-click
+# output: dist/Steamtop.exe -- copy this single file to a Windows PC and double-click
 ```
 
 This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open source) and the
