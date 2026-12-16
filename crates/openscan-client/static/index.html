@@ -8,11 +8,21 @@
   :root { --bg:#0f1419; --card:#1a2129; --line:#2a333d; --fg:#e6edf3; --mut:#8b949e; --ok:#3fb950; --bad:#f85149; --acc:#58a6ff; }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-  .wrap { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
-  .top { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-  h1 { font-size:20px; margin:0; }
-  h2 { font-size:15px; margin:24px 0 10px; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
-  .sub { color:var(--mut); margin:6px 0 20px; font-size:13px; }
+  .app { display:flex; min-height:100vh; }
+  .sidebar { width:215px; flex:0 0 215px; background:#0d1117; border-right:1px solid var(--line);
+             padding:20px 12px; position:sticky; top:0; height:100vh; display:flex; flex-direction:column; }
+  .brand { font-size:18px; font-weight:700; color:var(--acc); padding:0 10px 20px; letter-spacing:.02em; }
+  .nav-item { display:block; width:100%; text-align:left; background:transparent; color:var(--mut);
+              border:none; border-radius:6px; padding:10px 12px; margin-bottom:4px; font-size:13px; font-weight:500; }
+  .nav-item:hover { background:var(--card); color:var(--fg); }
+  .nav-item.active { background:rgba(88,166,255,.15); color:var(--acc); font-weight:600; }
+  .side-foot { margin-top:auto; padding:12px 10px 0; border-top:1px solid var(--line); color:var(--mut); font-size:11px; }
+  .main { flex:1; min-width:0; max-width:1100px; padding:24px 28px 60px; }
+  .top { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:18px; }
+  h1 { font-size:22px; margin:0; }
+  h2 { font-size:14px; margin:0 0 12px; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
+  .sub { color:var(--mut); margin:5px 0 0; font-size:12px; }
+  .page[hidden] { display:none; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
@@ -55,92 +65,134 @@
   .proxy-status code { color:var(--fg); }
   .proxy-status .use { color:var(--acc); cursor:pointer; margin-left:8px; }
   .proxy-status .use:hover { text-decoration:underline; }
+  .about p { margin:0 0 10px; color:var(--mut); font-size:13px; }
+  .about b { color:var(--fg); }
+  @media (max-width:760px) {
+    .app { flex-direction:column; }
+    .sidebar { width:100%; flex:none; height:auto; position:static; padding:12px; }
+    .brand { padding-bottom:10px; }
+    .sidebar nav { display:flex; gap:6px; overflow-x:auto; }
+    .nav-item { width:auto; white-space:nowrap; margin:0; }
+    .side-foot { display:none; }
+    .main { padding:18px 14px 50px; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <div class="top">
-    <h1>Steamtop</h1>
-    <div class="lang">
-      <button id="lang-en" data-lang="en">English</button>
-      <button id="lang-zh" data-lang="zh">中文</button>
-    </div>
-  </div>
-  <p class="sub" data-i18n="subtitle"></p>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">Steamtop</div>
+    <nav>
+      <button class="nav-item active" data-page="accounts" data-i18n="nav_accounts"></button>
+      <button class="nav-item" data-page="proxy" data-i18n="nav_proxy"></button>
+      <button class="nav-item" data-page="salt" data-i18n="nav_salt"></button>
+      <button class="nav-item" data-page="about" data-i18n="nav_about"></button>
+    </nav>
+    <div class="side-foot" data-i18n="side_foot"></div>
+  </aside>
 
-  <h2 data-i18n="h_add"></h2>
-  <div class="card">
-    <div class="row">
-      <label><span data-i18n="lbl_suser"></span>
-        <input id="in-suser" data-ph="ph_suser" autocomplete="off" />
-      </label>
-      <label><span data-i18n="lbl_pwd"></span>
-        <input id="in-pwd" type="password" data-ph="ph_pwd" autocomplete="off" />
-      </label>
-      <label><span data-i18n="lbl_sda"></span>
-        <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
-      </label>
-      <button id="btn-add" data-i18n="btn_add"></button>
-    </div>
-    <div class="note" data-i18n="note_add"></div>
-    <div id="add-msg" class="msg"></div>
-  </div>
-
-  <h2 data-i18n="h_salt"></h2>
-  <div class="card">
-    <div class="row">
-      <label><span data-i18n="lbl_salt"></span>
-        <input id="in-salt" type="password" data-ph="ph_salt" autocomplete="off" />
-      </label>
-      <button id="btn-salt-save" data-i18n="btn_salt_save"></button>
-      <button class="ghost" id="btn-salt-clear" data-i18n="btn_salt_clear"></button>
-    </div>
-    <div class="note">
-      <span data-i18n="note_salt_1"></span> <span id="salt-status">...</span>. <span data-i18n="note_salt_2"></span>
-      <b data-i18n="note_salt_3"></b>
-    </div>
-    <div id="salt-msg" class="msg"></div>
-  </div>
-
-  <h2 data-i18n="h_proxy"></h2>
-  <div class="card">
-    <div class="row">
-      <div class="modes">
-        <button class="ghost mode" data-mode="auto" data-i18n="proxy_auto"></button>
-        <button class="ghost mode" data-mode="manual" data-i18n="proxy_manual"></button>
-        <button class="ghost mode" data-mode="off" data-i18n="proxy_off"></button>
+  <main class="main">
+    <div class="top">
+      <div>
+        <h1 id="page-title">Steamtop</h1>
+        <p class="sub" data-i18n="subtitle"></p>
       </div>
-      <button class="ghost" id="btn-proxy-detect" data-i18n="btn_proxy_detect"></button>
+      <div class="lang">
+        <button id="lang-en" data-lang="en">English</button>
+        <button id="lang-zh" data-lang="zh">中文</button>
+      </div>
     </div>
-    <div class="row" style="margin-top:10px">
-      <label><span data-i18n="lbl_proxy"></span>
-        <input id="in-proxy" data-ph="ph_proxy" autocomplete="off" />
-      </label>
-      <button id="btn-proxy-save" data-i18n="btn_proxy_save"></button>
-      <button class="ghost" id="btn-proxy-use-detected" data-i18n="btn_proxy_use_detected"></button>
-      <button class="ghost" id="btn-proxy-clear" data-i18n="btn_proxy_clear"></button>
-    </div>
-    <div class="note" data-i18n="note_proxy"></div>
-    <div id="proxy-status" class="proxy-status"></div>
-    <div id="proxy-msg" class="msg"></div>
-  </div>
 
-  <h2 data-i18n="h_accounts"></h2>
-  <div class="card">
-    <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
-    <table id="tbl">
-      <thead>
-        <tr>
-          <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
-          <th data-i18n="th_cred"></th><th>Cookie</th><th data-i18n="th_updated"></th><th data-i18n="th_action"></th>
-        </tr>
-      </thead>
-      <tbody id="tbody"></tbody>
-    </table>
-    <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
-  </div>
+    <section id="page-accounts" class="page">
+      <div class="card">
+        <h2 data-i18n="h_add"></h2>
+        <div class="row">
+          <label><span data-i18n="lbl_suser"></span>
+            <input id="in-suser" data-ph="ph_suser" autocomplete="off" />
+          </label>
+          <label><span data-i18n="lbl_pwd"></span>
+            <input id="in-pwd" type="password" data-ph="ph_pwd" autocomplete="off" />
+          </label>
+          <label><span data-i18n="lbl_sda"></span>
+            <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
+          </label>
+          <button id="btn-add" data-i18n="btn_add"></button>
+        </div>
+        <div class="note" data-i18n="note_add"></div>
+        <div id="add-msg" class="msg"></div>
+      </div>
 
-  <div id="login-msg" class="msg"></div>
+      <div class="card">
+        <h2 data-i18n="h_accounts"></h2>
+        <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
+        <table id="tbl">
+          <thead>
+            <tr>
+              <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
+              <th data-i18n="th_cred"></th><th>Cookie</th><th data-i18n="th_updated"></th><th data-i18n="th_action"></th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
+      </div>
+
+      <div id="login-msg" class="msg"></div>
+    </section>
+
+    <section id="page-proxy" class="page" hidden>
+      <div class="card">
+        <h2 data-i18n="h_proxy"></h2>
+        <div class="row">
+          <div class="modes">
+            <button class="ghost mode" data-mode="auto" data-i18n="proxy_auto"></button>
+            <button class="ghost mode" data-mode="manual" data-i18n="proxy_manual"></button>
+            <button class="ghost mode" data-mode="off" data-i18n="proxy_off"></button>
+          </div>
+          <button class="ghost" id="btn-proxy-detect" data-i18n="btn_proxy_detect"></button>
+        </div>
+        <div class="row" style="margin-top:10px">
+          <label><span data-i18n="lbl_proxy"></span>
+            <input id="in-proxy" data-ph="ph_proxy" autocomplete="off" />
+          </label>
+          <button id="btn-proxy-save" data-i18n="btn_proxy_save"></button>
+          <button class="ghost" id="btn-proxy-use-detected" data-i18n="btn_proxy_use_detected"></button>
+          <button class="ghost" id="btn-proxy-clear" data-i18n="btn_proxy_clear"></button>
+        </div>
+        <div class="note" data-i18n="note_proxy"></div>
+        <div id="proxy-status" class="proxy-status"></div>
+        <div id="proxy-msg" class="msg"></div>
+      </div>
+    </section>
+
+    <section id="page-salt" class="page" hidden>
+      <div class="card">
+        <h2 data-i18n="h_salt"></h2>
+        <div class="row">
+          <label><span data-i18n="lbl_salt"></span>
+            <input id="in-salt" type="password" data-ph="ph_salt" autocomplete="off" />
+          </label>
+          <button id="btn-salt-save" data-i18n="btn_salt_save"></button>
+          <button class="ghost" id="btn-salt-clear" data-i18n="btn_salt_clear"></button>
+        </div>
+        <div class="note">
+          <span data-i18n="note_salt_1"></span> <span id="salt-status">...</span>. <span data-i18n="note_salt_2"></span>
+          <b data-i18n="note_salt_3"></b>
+        </div>
+        <div id="salt-msg" class="msg"></div>
+      </div>
+    </section>
+
+    <section id="page-about" class="page about" hidden>
+      <div class="card">
+        <h2 data-i18n="h_about"></h2>
+        <p data-i18n="about_1"></p>
+        <p data-i18n="about_2"></p>
+        <p data-i18n="about_3"></p>
+        <p data-i18n="about_4"></p>
+      </div>
+    </section>
+  </main>
 </div>
 
 <script>
@@ -149,10 +201,12 @@ const tbody = $('tbody');
 
 const I18N = {
   en: {
+    nav_accounts: 'Accounts', nav_proxy: 'Network proxy', nav_salt: 'SDA salt', nav_about: 'About',
+    side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
     lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA JSON (plaintext)', ph_sda: 'paste the JSON containing shared_secret, e.g. {"shared_secret":"..."}',
-    btn_add: 'Add account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt below).',
+    btn_add: 'Add account', note_add: 'Paste the SDA as plaintext JSON (maFile contents). The client encrypts it with the local salt before saving to SQLite — you never need to hand-encrypt it. Already-encrypted base64 is also accepted (set the matching salt on the SDA salt page).',
     h_salt: 'SDA salt (private, local only)', lbl_salt: 'Your SDA salt (optional)', ph_salt: 'only fill to override the active default',
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
@@ -161,7 +215,7 @@ const I18N = {
     proxy_auto: 'Auto detect', proxy_manual: 'Manual', proxy_off: 'Off (direct)',
     btn_proxy_detect: 'Re-scan', btn_proxy_save: 'Save proxy', btn_proxy_use_detected: 'Use detected', btn_proxy_clear: 'Clear proxy',
     note_proxy: 'Auto detect checks the Windows system proxy and common local ports (Clash / V2Ray / Shadowsocks); environment variables are ignored. It prefers the proxy from your last successful login while it is still reachable, so switching proxies is picked up automatically next time. Manual saves your own URL in Steamtop.db; Off forces a direct connection. Nothing is uploaded.',
-    proxy_saved: 'proxy saved locally', proxy_cleared: 'proxy cleared; using system/env proxy or direct',
+    proxy_saved: 'proxy saved locally', proxy_cleared: 'proxy cleared; direct connection',
     proxy_mode_saved: 'proxy settings saved locally', proxy_use: 'use this',
     proxy_active: 'Active proxy: {url}', proxy_active_system: 'Active: direct connection (no proxy detected)',
     proxy_last: 'Last successful proxy (preferred while reachable): {url}',
@@ -169,7 +223,7 @@ const I18N = {
     proxy_detected: 'Detected proxies:', proxy_none: 'No proxy detected. You can still enter one manually.',
     proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
     err_manual_proxy: 'Enter a proxy URL first, or click "Use detected"',
-    h_accounts: 'Accounts', btn_refresh: 'Refresh',
+    h_accounts: 'Account list', btn_refresh: 'Refresh',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
     empty: 'No accounts yet. Add one above to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
@@ -179,17 +233,24 @@ const I18N = {
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, set a proxy above (Clash/V2Ray) or check credentials.',
+    msg_login_fail: 'Login failed: {e} — if this is a network/RSA error, check the Network proxy page or the credentials.',
     err_suser: 'Account name is required', err_bad_resp: 'invalid server response',
     salt_custom: 'custom salt set ({n} chars)', salt_derived: 'derived default ({n} chars)', salt_unavail: 'unavailable',
     salt_saved: 'salt saved locally', salt_cleared: 'custom salt cleared; will derive a default from the first account',
-    confirm_del: 'Delete account #{id}?', logging_in: 'Logging in...'
+    confirm_del: 'Delete account #{id}?', logging_in: 'Logging in...',
+    h_about: 'About Steamtop',
+    about_1: '<b>Double-click Steamtop.exe</b> — it starts a local service on 127.0.0.1 and opens this UI in your browser. No command line, no setup.',
+    about_2: 'Accounts, passwords, encrypted SDA, cookies, salt, language and proxy settings are stored only in <b>Steamtop.db</b> next to the exe. Nothing is uploaded.',
+    about_3: 'The SDA you paste as plaintext JSON is <b>encrypted locally</b> before being written to SQLite. 2FA codes are generated offline from the saved SDA; click one to copy it.',
+    about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
   },
   zh: {
+    nav_accounts: '账号管理', nav_proxy: '网络代理', nav_salt: 'SDA 加密', nav_about: '关于',
+    side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
     lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA JSON（明文）', ph_sda: '粘贴含 shared_secret 的 JSON，例如 {"shared_secret":"..."}',
-    btn_add: '添加账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在下方设置对应的 salt）。',
+    btn_add: '添加账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「SDA 加密」页设置对应的 salt）。',
     h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',
     btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
@@ -198,7 +259,7 @@ const I18N = {
     proxy_auto: '自动检测', proxy_manual: '手动指定', proxy_off: '关闭（直连）',
     btn_proxy_detect: '重新检测', btn_proxy_save: '保存代理', btn_proxy_use_detected: '使用检测到的', btn_proxy_clear: '清除代理',
     note_proxy: '自动检测只检查 Windows 系统代理和常见本地端口（Clash / V2Ray / Shadowsocks），不读取环境变量。只要上次登录成功的代理还通，就继续优先用它；你换了代理后，下次登录会自动改用新检测到的。手动模式把你填的地址存进 Steamtop.db；关闭模式强制直连。所有设置只存本机，不上传。',
-    proxy_saved: '代理已保存到本地', proxy_cleared: '代理已清除，将走系统代理或直连',
+    proxy_saved: '代理已保存到本地', proxy_cleared: '代理已清除，将直连',
     proxy_mode_saved: '代理设置已保存到本地', proxy_use: '使用这个',
     proxy_active: '当前生效代理：{url}', proxy_active_system: '当前：直连（未检测到代理）',
     proxy_last: '上次登录成功的代理（还可用时优先）：{url}',
@@ -216,19 +277,38 @@ const I18N = {
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
-    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请在上方设置代理（Clash/V2Ray）或检查凭据。',
+    msg_login_fail: '登录失败：{e} —— 若是网络 / RSA 错误，请到「网络代理」页检查或检查凭据。',
     err_suser: '账号名不能为空', err_bad_resp: '服务器响应无效',
     salt_custom: '已设置自定义 salt（{n} 字符）', salt_derived: '派生默认值（{n} 字符）', salt_unavail: '不可用',
     salt_saved: 'salt 已保存到本地', salt_cleared: '已清除自定义 salt，将根据第一个账号派生默认值',
-    confirm_del: '确定删除账号 #{id} 吗？', logging_in: '登录中...'
+    confirm_del: '确定删除账号 #{id} 吗？', logging_in: '登录中...',
+    h_about: '关于 Steamtop',
+    about_1: '<b>双击 Steamtop.exe</b> 即可运行——它在本机 127.0.0.1 启动服务并自动打开这个界面，无需命令行、无需安装。',
+    about_2: '账号、密码、加密后的 SDA、Cookie、salt、语言与代理设置，全部只存在 exe 同目录的 <b>Steamtop.db</b> 里，绝不上传。',
+    about_3: '你粘贴的明文 JSON 格式 SDA 会先<b>在本机加密</b>再写入 SQLite。二次码由本地 SDA 离线计算，点一下即可复制。',
+    about_4: '登录与代理逻辑全部开源，可在 <b>steamautotrade</b> 仓库审计。'
   }
 };
 
 let LANG = 'en';
+let CURRENT_PAGE = 'accounts';
+
 function t(key, vars) {
   let s = (I18N[LANG] && I18N[LANG][key]) || (I18N.en[key]) || key;
   if (vars) for (const k in vars) s = s.replaceAll('{' + k + '}', vars[k]);
   return s;
+}
+
+function showPage(page) {
+  CURRENT_PAGE = page;
+  document.querySelectorAll('.page').forEach(el => {
+    el.hidden = (el.id !== 'page-' + page);
+  });
+  document.querySelectorAll('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-page') === page);
+  });
+  $('page-title').textContent = t('nav_' + page);
+  closeCode();
 }
 
 function applyLang() {
@@ -241,7 +321,7 @@ function applyLang() {
   });
   document.getElementById('lang-en').classList.toggle('active', LANG === 'en');
   document.getElementById('lang-zh').classList.toggle('active', LANG === 'zh');
-  // Re-render dynamic parts that contain translated text.
+  $('page-title').textContent = t('nav_' + CURRENT_PAGE);
   loadAccounts();
   loadSalt();
   loadProxy();
@@ -363,7 +443,6 @@ async function showCode(id, btn) {
         '<div class="cnt">' + t('code_hint') + ' · <span class="sec">' + res.remaining + '</span>s</div>' +
         '<div class="tip">' + t('copy_tip') + '</div>' +
         '<div class="bar"><i style="width:' + (res.remaining / 30 * 100) + '%"></i></div>';
-      // Bind copy on both the big code and the hint row.
       const doCopy = () => copyText(res.code, codePop.querySelector('.tip'));
       codePop.querySelector('.big').onclick = doCopy;
       codePop.querySelector('.tip').onclick = doCopy;
@@ -428,7 +507,7 @@ async function saveSalt(value) {
   }
 }
 
-let PROXY_VIEW = { mode: 'auto', proxy: '', detected: [], recommended: '', active: '' };
+let PROXY_VIEW = { mode: 'auto', proxy: '', detected: [], recommended: '', active: '', last_working: '' };
 
 function renderProxyStatus() {
   const s = PROXY_VIEW;
@@ -528,6 +607,9 @@ $('btn-proxy-use-detected').onclick = () => {
 document.querySelectorAll('.mode').forEach(b => {
   b.onclick = () => saveProxy($('in-proxy').value.trim(), b.getAttribute('data-mode'));
 });
+document.querySelectorAll('.nav-item').forEach(b => {
+  b.onclick = () => showPage(b.getAttribute('data-page'));
+});
 $('lang-en').onclick = () => setLang('en');
 $('lang-zh').onclick = () => setLang('zh');
 
@@ -541,6 +623,7 @@ $('lang-zh').onclick = () => setLang('zh');
     LANG = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
   }
   applyLang();
+  showPage('accounts');
 })();
 </script>
 </body>

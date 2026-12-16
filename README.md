@@ -51,7 +51,9 @@ Accounts and cookies are stored in `Steamtop.db` next to the executable. Nothing
 the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
 and update time).
 
-In the browser: add an account (`suser` + password + SDA), click **Login** to run the
+In the browser, the left menu separates **Accounts**, **Network proxy**, **SDA salt** and
+**About** into their own pages, so the UI stays tidy as more features are added. On the
+Accounts page: add an account (`suser` + password + SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
 
 **SDA input is plaintext JSON.** Paste the SDA as plaintext JSON (e.g. the contents of a maFile
