@@ -9,9 +9,10 @@
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
   .wrap { max-width:900px; margin:0 auto; padding:24px 16px 60px; }
-  h1 { font-size:20px; margin:0 0 4px; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  h1 { font-size:20px; margin:0; }
   h2 { font-size:15px; margin:24px 0 10px; color:var(--mut); text-transform:uppercase; letter-spacing:.06em; }
-  .sub { color:var(--mut); margin:0 0 20px; font-size:13px; }
+  .sub { color:var(--mut); margin:6px 0 20px; font-size:13px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
   label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
@@ -21,6 +22,10 @@
   button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
   button.danger { background:transparent; color:var(--bad); border:1px solid var(--bad); }
   button:disabled { opacity:.5; cursor:not-allowed; }
+  .lang { display:flex; gap:4px; }
+  .lang button { padding:6px 12px; font-size:12px; }
+  .lang button.active { background:var(--acc); color:#06121f; }
+  .lang button:not(.active) { background:transparent; color:var(--mut); border:1px solid var(--line); }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th,td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:middle; }
   th { color:var(--mut); font-weight:500; font-size:12px; }
@@ -36,54 +41,62 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>Steamtop</h1>
-  <p class="sub">Local Steam account manager · login &amp; Cookie stay on this machine · service binds to 127.0.0.1 only</p>
+  <div class="top">
+    <h1>Steamtop</h1>
+    <div class="lang">
+      <button id="lang-en" data-lang="en">English</button>
+      <button id="lang-zh" data-lang="zh">中文</button>
+    </div>
+  </div>
+  <p class="sub" data-i18n="subtitle"></p>
 
-  <h2>Add account</h2>
+  <h2 data-i18n="h_add"></h2>
   <div class="card">
     <div class="row">
-      <label>Account name (suser)
-        <input id="in-suser" placeholder="steam account login name" autocomplete="off" />
+      <label><span data-i18n="lbl_suser"></span>
+        <input id="in-suser" data-ph="ph_suser" autocomplete="off" />
       </label>
-      <label>Password
-        <input id="in-pwd" type="password" placeholder="account password" autocomplete="off" />
+      <label><span data-i18n="lbl_pwd"></span>
+        <input id="in-pwd" type="password" data-ph="ph_pwd" autocomplete="off" />
       </label>
-      <label>SDA (base64, encrypted)
-        <input id="in-sda" placeholder="shared_secret data" autocomplete="off" />
+      <label><span data-i18n="lbl_sda"></span>
+        <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
       </label>
-      <button id="btn-add">Add account</button>
+      <button id="btn-add" data-i18n="btn_add"></button>
     </div>
-    <div class="note">Credentials are stored in the local SQLite only. SDA is decrypted at login time with the SDA salt shown below (your private value, saved on this machine only).</div>
+    <div class="note" data-i18n="note_add"></div>
     <div id="add-msg" class="msg"></div>
   </div>
 
-  <h2>SDA salt (private, local only)</h2>
+  <h2 data-i18n="h_salt"></h2>
   <div class="card">
     <div class="row">
-      <label>Your SDA salt
-        <input id="in-salt" type="password" placeholder="leave empty to use the derived default" autocomplete="off" />
+      <label><span data-i18n="lbl_salt"></span>
+        <input id="in-salt" type="password" data-ph="ph_salt" autocomplete="off" />
       </label>
-      <button id="btn-salt-save">Save salt</button>
-      <button class="ghost" id="btn-salt-clear">Use derived default</button>
+      <button id="btn-salt-save" data-i18n="btn_salt_save"></button>
+      <button class="ghost" id="btn-salt-clear" data-i18n="btn_salt_clear"></button>
     </div>
     <div class="note">
-      Current: <span id="salt-status">loading...</span>. The salt is <b>never</b> preconfigured in this open-source client and is <b>never uploaded</b>.
-      If you leave it empty, a stable default is derived from your first account name, so it survives a reinstall / machine change.
-      <b>Important:</b> if your SDA was exported from another system, set the salt that system used to encrypt it -- otherwise decryption will fail.
+      <span data-i18n="note_salt_1"></span> <span id="salt-status">...</span>. <span data-i18n="note_salt_2"></span>
+      <b data-i18n="note_salt_3"></b>
     </div>
     <div id="salt-msg" class="msg"></div>
   </div>
 
-  <h2>Accounts</h2>
+  <h2 data-i18n="h_accounts"></h2>
   <div class="card">
-    <button class="ghost" id="btn-refresh">Refresh</button>
+    <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
     <table id="tbl">
       <thead>
-        <tr><th>ID</th><th>Account</th><th>SteamID</th><th>Credentials</th><th>Cookie</th><th>Updated</th><th>Action</th></tr>
+        <tr>
+          <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
+          <th data-i18n="th_cred"></th><th>Cookie</th><th data-i18n="th_updated"></th><th data-i18n="th_action"></th>
+        </tr>
       </thead>
       <tbody id="tbody"></tbody>
     </table>
-    <div id="empty" class="empty" style="display:none">No accounts yet. Add one above to get started.</div>
+    <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
   </div>
 
   <div id="login-msg" class="msg"></div>
@@ -93,6 +106,88 @@
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
 
+const I18N = {
+  en: {
+    subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
+    h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
+    lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA (base64, encrypted)', ph_sda: 'shared_secret data',
+    btn_add: 'Add account', note_add: 'Credentials are stored in the local SQLite only. SDA is decrypted at login time with the SDA salt shown below (your private value, saved on this machine only).',
+    h_salt: 'SDA salt (private, local only)', lbl_salt: 'Your SDA salt', ph_salt: 'leave empty to use the derived default',
+    btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
+    note_salt_1: 'Current:', note_salt_2: 'The salt is never preconfigured in this open-source client and is never uploaded. Leave it empty to derive a stable default from your first account name, so it survives a reinstall / machine change.',
+    note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
+    h_accounts: 'Accounts', btn_refresh: 'Refresh',
+    th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
+    empty: 'No accounts yet. Add one above to get started.',
+    pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
+    login: 'Login', del: 'Delete',
+    msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
+    msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
+    msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
+    msg_login_fail: 'Login failed: {e} (check credentials / SDA salt / network)',
+    err_suser: 'Account name is required', err_bad_resp: 'invalid server response',
+    salt_custom: 'custom salt set ({n} chars)', salt_derived: 'derived default ({n} chars)', salt_unavail: 'unavailable',
+    salt_saved: 'salt saved locally', salt_cleared: 'custom salt cleared; will derive a default from the first account',
+    confirm_del: 'Delete account #{id}?', logging_in: 'Logging in...'
+  },
+  zh: {
+    subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
+    h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
+    lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA（加密的 base64）', ph_sda: 'shared_secret 数据',
+    btn_add: '添加账号', note_add: '凭据只存在本地 SQLite。登录时用下方 SDA salt 解密（这是你的私有值，只保存在本机）。',
+    h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt', ph_salt: '留空则使用派生默认值',
+    btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
+    note_salt_1: '当前：', note_salt_2: '这个开源客户端绝不预置 salt，也绝不上传。留空时根据第一个账号名派生一个稳定默认值，重装或换电脑也能复现。',
+    note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
+    h_accounts: '账号列表', btn_refresh: '刷新',
+    th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
+    empty: '还没有账号，请在上方添加一个。',
+    pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
+    login: '登录', del: '删除',
+    msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
+    msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
+    msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
+    msg_login_fail: '登录失败：{e}（请检查凭据 / SDA salt / 网络）',
+    err_suser: '账号名不能为空', err_bad_resp: '服务器响应无效',
+    salt_custom: '已设置自定义 salt（{n} 字符）', salt_derived: '派生默认值（{n} 字符）', salt_unavail: '不可用',
+    salt_saved: 'salt 已保存到本地', salt_cleared: '已清除自定义 salt，将根据第一个账号派生默认值',
+    confirm_del: '确定删除账号 #{id} 吗？', logging_in: '登录中...'
+  }
+};
+
+let LANG = 'en';
+function t(key, vars) {
+  let s = (I18N[LANG] && I18N[LANG][key]) || (I18N.en[key]) || key;
+  if (vars) for (const k in vars) s = s.replaceAll('{' + k + '}', vars[k]);
+  return s;
+}
+
+function applyLang() {
+  document.documentElement.lang = LANG;
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.innerHTML = t(el.getAttribute('data-i18n'));
+  });
+  document.querySelectorAll('[data-ph]').forEach(el => {
+    el.placeholder = t(el.getAttribute('data-ph'));
+  });
+  document.getElementById('lang-en').classList.toggle('active', LANG === 'en');
+  document.getElementById('lang-zh').classList.toggle('active', LANG === 'zh');
+  // Re-render dynamic parts that contain translated text.
+  loadAccounts();
+  loadSalt();
+}
+
+async function setLang(lang) {
+  LANG = lang;
+  applyLang();
+  try {
+    await fetch('/api/lang', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lang })
+    });
+  } catch (e) { /* preference still applied for this session */ }
+}
+
 function setMsg(el, text, ok) {
   el.textContent = text;
   el.className = 'msg ' + (ok ? 'ok' : 'bad');
@@ -101,7 +196,7 @@ function setMsg(el, text, ok) {
 async function api(url, options) {
   const r = await fetch(url, options);
   let data;
-  try { data = await r.json(); } catch (e) { data = { ok:false, message:'invalid server response' }; }
+  try { data = await r.json(); } catch (e) { data = { ok:false, message:t('err_bad_resp') }; }
   if (!r.ok) throw new Error(data.message || ('HTTP ' + r.status));
   return data;
 }
@@ -113,10 +208,12 @@ async function loadAccounts() {
     $('empty').style.display = list.length ? 'none' : 'block';
     for (const a of list) {
       const tr = document.createElement('tr');
-      const cred = (a.has_pwd ? '<span class="pill ok">pwd</span> ' : '') + (a.has_sda ? '<span class="pill ok">sda</span>' : '') || '<span class="pill off">none</span>';
+      const cred = (a.has_pwd ? '<span class="pill ok">' + t('pwd') + '</span> ' : '') +
+                   (a.has_sda ? '<span class="pill ok">' + t('sda') + '</span>' : '') ||
+                   '<span class="pill off">' + t('none') + '</span>';
       const cookie = a.cookie_len > 0
-        ? '<span class="pill ok">saved (' + a.cookie_len + ' chars)</span>'
-        : '<span class="pill off">none</span>';
+        ? '<span class="pill ok">' + t('saved_chars', {n:a.cookie_len}) + '</span>'
+        : '<span class="pill off">' + t('none') + '</span>';
       tr.innerHTML =
         '<td>' + a.id + '</td>' +
         '<td>' + escapeHtml(a.suser) + '</td>' +
@@ -125,8 +222,8 @@ async function loadAccounts() {
         '<td>' + cookie + '</td>' +
         '<td>' + escapeHtml(a.updated_at || '-') + '</td>' +
         '<td>' +
-          '<button data-login="' + a.id + '">Login</button> ' +
-          '<button class="danger" data-del="' + a.id + '">Delete</button>' +
+          '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
+          '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
         '</td>';
       tbody.appendChild(tr);
     }
@@ -145,14 +242,13 @@ async function doAdd() {
   const suser = $('in-suser').value.trim();
   const pwd = $('in-pwd').value;
   const sda = $('in-sda').value.trim();
-  if (!suser) { setMsg($('add-msg'), 'Account name is required', false); return; }
+  if (!suser) { setMsg($('add-msg'), t('err_suser'), false); return; }
   try {
     const res = await api('/api/accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ suser, pwd, sda })
     });
-    setMsg($('add-msg'), res.message, true);
+    setMsg($('add-msg'), res.message || t('msg_add_ok'), true);
     $('in-pwd').value = ''; $('in-sda').value = '';
     loadAccounts();
   } catch (e) {
@@ -163,23 +259,20 @@ async function doAdd() {
 async function loadSalt() {
   try {
     const s = await api('/api/salt');
-    const label = s.source === 'custom'
-      ? 'custom salt set (' + s.len + ' chars)'
-      : 'derived default (' + s.len + ' chars)';
-    $('salt-status').textContent = label;
+    $('salt-status').textContent = s.source === 'custom'
+      ? t('salt_custom', {n:s.len}) : t('salt_derived', {n:s.len});
   } catch (e) {
-    $('salt-status').textContent = 'unavailable';
+    $('salt-status').textContent = t('salt_unavail');
   }
 }
 
 async function saveSalt(value) {
   try {
     const res = await api('/api/salt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ salt: value })
     });
-    setMsg($('salt-msg'), res.message, true);
+    setMsg($('salt-msg'), res.message || (value ? t('salt_saved') : t('salt_cleared')), true);
     $('in-salt').value = '';
     loadSalt();
   } catch (e) {
@@ -188,10 +281,10 @@ async function saveSalt(value) {
 }
 
 async function doDelete(id) {
-  if (!confirm('Delete account #' + id + '?')) return;
+  if (!confirm(t('confirm_del', {id:id}))) return;
   try {
     await api('/api/accounts/' + id, { method: 'DELETE' });
-    setMsg($('login-msg'), 'Account #' + id + ' deleted', true);
+    setMsg($('login-msg'), t('msg_del_ok', {id:id}), true);
     loadAccounts();
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
@@ -199,16 +292,15 @@ async function doDelete(id) {
 }
 
 async function doLogin(id, btn) {
-  const original = btn.textContent;
-  btn.disabled = true; btn.textContent = 'Logging in...';
-  setMsg($('login-msg'), 'Signing in account #' + id + ' (this may take a few seconds)...', true);
+  const original = t('login');
+  btn.disabled = true; btn.textContent = t('logging_in');
+  setMsg($('login-msg'), t('msg_login_ing', {id:id}), true);
   try {
     const res = await api('/api/accounts/' + id + '/login', { method: 'POST' });
-    setMsg($('login-msg'), 'OK: ' + res.message + ' · steamid=' + (res.steamid || '-') +
-      ' · access_token_len=' + (res.access_token_len || 0), true);
+    setMsg($('login-msg'), t('msg_login_ok', {msg:res.message, sid:(res.steamid||'-'), n:(res.access_token_len||0)}), true);
     loadAccounts();
   } catch (e) {
-    setMsg($('login-msg'), 'Login failed: ' + e.message + ' (check credentials / SDA salt / network)', false);
+    setMsg($('login-msg'), t('msg_login_fail', {e:e.message}), false);
   } finally {
     btn.disabled = false; btn.textContent = original;
   }
@@ -218,8 +310,20 @@ $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
 $('btn-salt-clear').onclick = () => saveSalt('');
-loadAccounts();
-loadSalt();
+$('lang-en').onclick = () => setLang('en');
+$('lang-zh').onclick = () => setLang('zh');
+
+(async function init() {
+  try {
+    const r = await fetch('/api/lang');
+    const d = await r.json();
+    if (d.lang === 'zh' || d.lang === 'en') LANG = d.lang;
+    else LANG = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  } catch (e) {
+    LANG = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  }
+  applyLang();
+})();
 </script>
 </body>
 </html>

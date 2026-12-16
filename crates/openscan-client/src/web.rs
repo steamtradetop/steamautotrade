@@ -35,6 +35,14 @@ pub struct SaltInput {
     pub salt: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct LangInput {
+    pub lang: String,
+}
+
+/// Config key for the UI language preference (stored locally in SQLite).
+const LANG_CONFIG_KEY: &str = "ui_lang";
+
 /// API message envelope.
 #[derive(serde::Serialize)]
 pub struct ApiMsg {
@@ -54,6 +62,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/salt", get(get_salt).post(set_salt))
+        .route("/api/lang", get(get_lang).post(set_lang))
         .nest_service("/static", ServeDir::new("static"))
         .with_state(state)
 }
@@ -152,5 +161,27 @@ async fn set_salt(
             Json(body).into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// Read the saved UI language preference (empty if never set; client then follows browser).
+async fn get_lang(State(st): State<AppState>) -> Response {
+    match st.store.get_config(LANG_CONFIG_KEY) {
+        Ok(lang) => Json(serde_json::json!({ "lang": lang.unwrap_or_default() })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Persist the UI language preference locally (never uploaded).
+async fn set_lang(
+    State(st): State<AppState>,
+    Json(input): Json<LangInput>,
+) -> Response {
+    if input.lang != "en" && input.lang != "zh" {
+        return (StatusCode::BAD_REQUEST, msg(false, "unsupported language")).into_response();
+    }
+    match st.store.set_config(LANG_CONFIG_KEY, &input.lang) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "lang": input.lang })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }

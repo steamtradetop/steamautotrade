@@ -49,6 +49,15 @@ and update time).
 In the browser: add an account (`suser` + password + encrypted SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
 
+**Language:** the Web UI supports English and Chinese; switch with the buttons in the top-right.
+The choice follows your browser on first run and is then saved locally. **All local settings
+(accounts, cookies, SDA salt and UI language) live in `Steamtop.db`** -- nothing is uploaded, and
+copying that one file to another machine carries your configuration with it.
+
+**Small binary:** the release profile is tuned for size (`opt-level="z"`, LTO, strip, panic=abort),
+producing a ~3.3 MB exe. Building natively on Windows does not make it smaller; size is driven by
+compiler flags, not the host platform.
+
 **SDA salt (private, local only).** The salt used to decrypt SDA is never bundled with this
 open-source client. In the UI you can set your own salt (saved in `Steamtop.db`, never uploaded).
 If you leave it unset, a stable default is derived from your first account name plus a fixed
