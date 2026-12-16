@@ -41,6 +41,8 @@
              padding:14px 18px; box-shadow:0 8px 24px rgba(0,0,0,.5); text-align:center; min-width:190px; }
   .codepop .big { font:700 34px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:4px; color:var(--fg); cursor:pointer; }
   .codepop .big:hover { color:var(--acc); }
+  .codepop .tip { color:var(--acc); font-size:11px; margin-top:6px; cursor:pointer; user-select:none; }
+  .codepop .tip:hover { text-decoration:underline; }
   .codepop .cnt { color:var(--mut); font-size:11px; margin-top:8px; }
   .codepop .bar { height:3px; background:var(--line); border-radius:2px; margin-top:8px; overflow:hidden; }
   .codepop .bar > i { display:block; height:100%; background:var(--acc); transition:width .3s linear; }
@@ -130,6 +132,7 @@ const I18N = {
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
     login: 'Login', del: 'Delete', code: '2FA code',
     code_fail: 'Could not get code (check SDA / salt)', code_hint: 'refreshes every 30s',
+    copy_tip: 'click to copy', copied: 'copied!', copy_fail: 'copy failed — select manually',
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
@@ -154,6 +157,7 @@ const I18N = {
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
     login: '登录', del: '删除', code: '二次码',
     code_fail: '获取失败（检查 SDA / salt）', code_hint: '每 30 秒自动刷新',
+    copy_tip: '点击复制', copied: '已复制！', copy_fail: '复制失败，请手动选中',
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
@@ -252,6 +256,35 @@ function escapeHtml(s) {
 
 let codeTimer = null;
 let codePop = null;
+
+// Copy text to clipboard with a fallback for browsers/contexts where the async Clipboard
+// API is unavailable or blocked (e.g. some non-secure contexts). Shows visible feedback.
+async function copyText(text, tipEl) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (e) { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+    } catch (e) { ok = false; }
+  }
+  if (tipEl) {
+    tipEl.textContent = ok ? t('copied') : t('copy_fail');
+    setTimeout(() => { if (tipEl.isConnected) tipEl.textContent = t('copy_tip'); }, 1500);
+  }
+}
+
 function closeCode() {
   if (codeTimer) { clearInterval(codeTimer); codeTimer = null; }
   if (codePop) { codePop.remove(); codePop = null; }
@@ -270,12 +303,14 @@ async function showCode(id, btn) {
       const res = await api('/api/accounts/' + id + '/code');
       const deadline = Date.now() + res.remaining * 1000;
       codePop.innerHTML =
-        '<div class="big" title="copy">' + res.code + '</div>' +
+        '<div class="big">' + res.code + '</div>' +
         '<div class="cnt">' + t('code_hint') + ' · <span class="sec">' + res.remaining + '</span>s</div>' +
+        '<div class="tip">' + t('copy_tip') + '</div>' +
         '<div class="bar"><i style="width:' + (res.remaining / 30 * 100) + '%"></i></div>';
-      codePop.querySelector('.big').onclick = () => {
-        navigator.clipboard && navigator.clipboard.writeText(res.code);
-      };
+      // Bind copy on both the big code and the hint row.
+      const doCopy = () => copyText(res.code, codePop.querySelector('.tip'));
+      codePop.querySelector('.big').onclick = doCopy;
+      codePop.querySelector('.tip').onclick = doCopy;
       if (codeTimer) clearInterval(codeTimer);
       codeTimer = setInterval(() => {
         const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
