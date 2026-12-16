@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use crate::proto::*;
-use crate::{decrypt_sda, AccountStore, Logger};
+use crate::{decrypt_sda, generate_steam_code, AccountStore, Logger};
 use base64::Engine;
 
 const STEAM_API_URL: &str = "https://api.steampowered.com";
@@ -130,7 +130,8 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
         if let Some(guard) = session.allowed_confirmations.first() {
             match guard.confirmation_type {
                 x if x == EAuthSessionGuardType::DeviceCode as i32 => {
-                    let code = Self::generate_one_time_code(&shared_secret, server_time)?;
+                    let code = generate_steam_code(&shared_secret, server_time)
+                        .map_err(LoginError::Sda)?;
                     self.update_auth_session(
                         session.client_id,
                         session.steamid,
@@ -184,43 +185,6 @@ impl<S: AccountStore, L: Logger> SteamLogin<S, L> {
     }
 
     // ---------- pure algorithm / protocol helpers ----------
-
-    /// TOTP 2FA code (HMAC-SHA1 + Steam alphabet), standard public algorithm.
-    fn generate_one_time_code(shared_secret: &str, server_time: Option<u64>) -> Result<String, LoginError> {
-        use hmac::{Hmac, Mac};
-        use sha1::Sha1;
-
-        let timestamp = server_time.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0)
-        });
-        let secret = base64::engine::general_purpose::STANDARD
-            .decode(shared_secret)
-            .map_err(|e| LoginError::Sda(format!("base64 decode failed: {}", e)))?;
-        let time_bytes = (timestamp / 30).to_be_bytes();
-        let mut mac = Hmac::<Sha1>::new_from_slice(&secret)
-            .map_err(|e| LoginError::Sda(format!("failed to create HMAC: {}", e)))?;
-        mac.update(&time_bytes);
-        let hashed = mac.finalize().into_bytes();
-
-        const STEAM_CHARS: [u8; 26] = [
-            50, 51, 52, 53, 54, 55, 56, 57, 66, 67, 68, 70, 71, 72, 74, 75, 77, 78, 80, 81, 82, 84,
-            86, 87, 88, 89,
-        ];
-        let b = (hashed[19] & 0xF) as usize;
-        let mut cp: i32 = (((hashed[b] & 0x7F) as i32) << 24)
-            | ((hashed[b + 1] as i32) << 16)
-            | ((hashed[b + 2] as i32) << 8)
-            | (hashed[b + 3] as i32);
-        let mut code = [0u8; 5];
-        for item in &mut code {
-            *item = STEAM_CHARS[cp as usize % STEAM_CHARS.len()];
-            cp /= STEAM_CHARS.len() as i32;
-        }
-        String::from_utf8(code.to_vec()).map_err(|e| LoginError::Sda(format!("code encoding failed: {}", e)))
-    }
 
     fn encode_protobuf<M: Message>(message: &M) -> String {
         base64::engine::general_purpose::STANDARD.encode(message.encode_to_vec())

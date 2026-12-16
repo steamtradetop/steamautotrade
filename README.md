@@ -54,6 +54,11 @@ and update time).
 In the browser: add an account (`suser` + password + encrypted SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
 
+**2FA codes:** each account row has a **2FA code** button. Since the SDA is stored locally, the
+client decrypts its `shared_secret` on demand and computes the Steam Guard code locally (standard
+TOTP, 30-second period) -- no login and no network needed. The popup shows the code with a live
+countdown and auto-refreshes; click the code to copy it.
+
 **Language:** the Web UI supports English and Chinese; switch with the buttons in the top-right.
 The choice follows your browser on first run and is then saved locally. **All local settings
 (accounts, cookies, SDA salt and UI language) live in `Steamtop.db`** -- nothing is uploaded, and

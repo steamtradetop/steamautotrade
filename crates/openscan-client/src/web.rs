@@ -10,7 +10,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use steam_login::{PrintLogger, SteamLogin};
+use steam_login::{decrypt_sda, generate_steam_code, AccountStore, PrintLogger, SteamLogin};
 use tower_http::services::ServeDir;
 
 use crate::salt::{resolve_and_pin, set_custom_salt, salt_view};
@@ -61,6 +61,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts", get(list_accounts).post(add_account))
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
+        .route("/api/accounts/:id/code", get(account_code))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/lang", get(get_lang).post(set_lang))
         .nest_service("/static", ServeDir::new("static"))
@@ -132,6 +133,61 @@ async fn login_account(
             Json(body).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("login failed: {}", e))).into_response(),
+    }
+}
+
+/// Generate the current Steam Guard 2FA code for one account, locally.
+/// Decrypts the stored SDA with the local salt to obtain shared_secret, then computes TOTP.
+/// Returns the code and the remaining seconds in the 30-second period for a UI countdown.
+async fn account_code(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    let suser = match st.store.suser_by_id(id) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    };
+    let cred = match st.store.load(&suser).await {
+        Ok(c) => c,
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    };
+    if cred.sda.is_empty() {
+        return (StatusCode::BAD_REQUEST, msg(false, "account has no SDA")).into_response();
+    }
+    let (salt, _) = match resolve_and_pin(&st.store) {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    let sda = match decrypt_sda(&cred.sda, &suser, &salt) {
+        Ok(v) => v,
+        Err(e) => {
+            return (StatusCode::BAD_REQUEST, msg(false, format!("SDA decrypt failed: {}", e)))
+                .into_response()
+        }
+    };
+    let shared_secret = match sda.get("shared_secret").and_then(|v| v.as_str()) {
+        Some(s) => s,
+        None => {
+            return (StatusCode::BAD_REQUEST, msg(false, "SDA missing shared_secret"))
+                .into_response()
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    match generate_steam_code(shared_secret, Some(now)) {
+        Ok(code) => {
+            let body = serde_json::json!({
+                "ok": true,
+                "code": code,
+                "period": 30,
+                "remaining": 30 - (now % 30),
+            });
+            Json(body).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, format!("code generation failed: {}", e)))
+            .into_response(),
     }
 }
 

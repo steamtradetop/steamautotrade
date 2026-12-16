@@ -37,6 +37,14 @@
   .empty { color:var(--mut); padding:18px 8px; text-align:center; }
   .note { color:var(--mut); font-size:12px; margin-top:8px; }
   code { background:#0d1117; padding:1px 5px; border-radius:4px; }
+  .codepop { position:absolute; z-index:10; background:#0d1117; border:1px solid var(--acc); border-radius:10px;
+             padding:14px 18px; box-shadow:0 8px 24px rgba(0,0,0,.5); text-align:center; min-width:190px; }
+  .codepop .big { font:700 34px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:4px; color:var(--fg); cursor:pointer; }
+  .codepop .big:hover { color:var(--acc); }
+  .codepop .cnt { color:var(--mut); font-size:11px; margin-top:8px; }
+  .codepop .bar { height:3px; background:var(--line); border-radius:2px; margin-top:8px; overflow:hidden; }
+  .codepop .bar > i { display:block; height:100%; background:var(--acc); transition:width .3s linear; }
+  .codepop .err { color:var(--bad); font-size:12px; }
 </style>
 </head>
 <body>
@@ -120,7 +128,8 @@ const I18N = {
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
     empty: 'No accounts yet. Add one above to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
-    login: 'Login', del: 'Delete',
+    login: 'Login', del: 'Delete', code: '2FA code',
+    code_fail: 'Could not get code (check SDA / salt)', code_hint: 'refreshes every 30s',
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
     msg_login_ing: 'Signing in account #{id} (this may take a few seconds)...',
     msg_login_ok: 'OK: {msg} · steamid={sid} · access_token_len={n}',
@@ -143,7 +152,8 @@ const I18N = {
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
     empty: '还没有账号，请在上方添加一个。',
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
-    login: '登录', del: '删除',
+    login: '登录', del: '删除', code: '二次码',
+    code_fail: '获取失败（检查 SDA / salt）', code_hint: '每 30 秒自动刷新',
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
     msg_login_ing: '正在登录账号 #{id}（可能需要几秒）...',
     msg_login_ok: '成功：{msg} · steamid={sid} · access_token_len={n}',
@@ -222,11 +232,13 @@ async function loadAccounts() {
         '<td>' + cookie + '</td>' +
         '<td>' + escapeHtml(a.updated_at || '-') + '</td>' +
         '<td>' +
+          '<button class="ghost" data-code="' + a.id + '">' + t('code') + '</button> ' +
           '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
           '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
         '</td>';
       tbody.appendChild(tr);
     }
+    tbody.querySelectorAll('[data-code]').forEach(b => b.onclick = () => showCode(b.getAttribute('data-code'), b));
     tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
     tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
   } catch (e) {
@@ -237,6 +249,51 @@ async function loadAccounts() {
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
+
+let codeTimer = null;
+let codePop = null;
+function closeCode() {
+  if (codeTimer) { clearInterval(codeTimer); codeTimer = null; }
+  if (codePop) { codePop.remove(); codePop = null; }
+}
+async function showCode(id, btn) {
+  closeCode();
+  codePop = document.createElement('div');
+  codePop.className = 'codepop';
+  const r = btn.getBoundingClientRect();
+  codePop.style.left = Math.min(r.left, window.innerWidth - 220) + 'px';
+  codePop.style.top = (r.bottom + window.scrollY + 6) + 'px';
+  document.body.appendChild(codePop);
+
+  async function refresh() {
+    try {
+      const res = await api('/api/accounts/' + id + '/code');
+      const deadline = Date.now() + res.remaining * 1000;
+      codePop.innerHTML =
+        '<div class="big" title="copy">' + res.code + '</div>' +
+        '<div class="cnt">' + t('code_hint') + ' · <span class="sec">' + res.remaining + '</span>s</div>' +
+        '<div class="bar"><i style="width:' + (res.remaining / 30 * 100) + '%"></i></div>';
+      codePop.querySelector('.big').onclick = () => {
+        navigator.clipboard && navigator.clipboard.writeText(res.code);
+      };
+      if (codeTimer) clearInterval(codeTimer);
+      codeTimer = setInterval(() => {
+        const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+        const sec = codePop.querySelector('.sec');
+        const bar = codePop.querySelector('.bar > i');
+        if (sec) sec.textContent = left;
+        if (bar) bar.style.width = (left / 30 * 100) + '%';
+        if (left <= 0) refresh();
+      }, 250);
+    } catch (e) {
+      codePop.innerHTML = '<div class="err">' + t('code_fail') + '</div>';
+    }
+  }
+  await refresh();
+}
+document.addEventListener('click', (e) => {
+  if (codePop && !codePop.contains(e.target) && !e.target.hasAttribute('data-code')) closeCode();
+});
 
 async function doAdd() {
   const suser = $('in-suser').value.trim();

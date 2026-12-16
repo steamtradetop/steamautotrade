@@ -20,10 +20,12 @@
 mod login;
 mod proto;
 mod sda;
+mod totp;
 
 pub use login::{LoginError, LoginOutcome, SteamLogin};
 pub use proto::*;
 pub use sda::decrypt_sda;
+pub use totp::generate_steam_code;
 use async_trait::async_trait;
 use serde_json::Value;
 
