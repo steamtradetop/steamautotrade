@@ -37,20 +37,25 @@ scripts/             reproducible-build script
 
 ## Run the local client (M1: login & Cookie)
 
-The client is a single binary with an embedded Web UI. It binds to `127.0.0.1` only and stores
-accounts / cookies in a local SQLite file -- nothing is uploaded to a center server.
+The client is a single executable with an embedded Web UI. **Double-click `openscan-client.exe`
+and it just works** -- it starts a local service on `127.0.0.1` and opens your default browser
+automatically. No command line, no environment variables, no configuration files.
 
-```bash
-cargo run -p openscan-client -- --db ./openscan.db --port 8080
-# then open http://127.0.0.1:8080 in a browser
-```
+Accounts and cookies are stored in `openscan.db` next to the executable. Nothing is uploaded:
+the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
+and update time).
 
-In the UI: add an account (`suser` + password + encrypted SDA), click **Login** to run the
+In the browser: add an account (`suser` + password + encrypted SDA), click **Login** to run the
 open-source Steam login flow, and the refreshed Cookie is written back to local SQLite.
-Cookie values are never echoed back; only lengths and update time are shown.
 
-> Set the `SDA_SALT` environment variable before starting, so SDA can be decrypted locally:
-> `SDA_SALT=<your-salt> cargo run -p openscan-client`
+> Advanced: `--port` picks a port (default 8080; auto-increments if taken), `--db` picks the
+> SQLite path, and `SDA_SALT` overrides the built-in salt. None of these are needed for normal use.
+
+Building the Windows executable (maintainers; end users just get the `.exe`):
+```bash
+./scripts/build-windows.sh    # needs mingw-w64 + the windows-gnu Rust target
+# output: dist/openscan-client.exe -- copy this single file to a Windows PC and double-click
+```
 
 This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open source) and the
 local-first deployment shape (A) in `07_架构设计.md`.

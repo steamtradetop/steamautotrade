@@ -1,15 +1,22 @@
-//! Local client entry point.
-//! Starts an embedded Web service bound to 127.0.0.1 for account login and Cookie management.
-//! Usage: openscan-client [--db <path>] [--port <port>]
-//!   --db    SQLite path (default: ./openscan.db)
-//!   --port  local HTTP port (default: 8080)
-//! Login credentials and cookies never leave this machine.
+//! Local client entry point (double-click to run).
+//! Starts an embedded Web service bound to 127.0.0.1 and opens the default browser to it.
+//! All account data and cookies stay on this machine; no command line or env var is required.
+
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use openscan_client::store::LocalAccountStore;
 use openscan_client::web::router;
+
+fn default_db_path() -> PathBuf {
+    // Store the database next to the executable, not in the (unpredictable) double-click cwd.
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("openscan-client"));
+    exe.parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("openscan.db")
+}
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -18,22 +25,58 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// Bind to the requested port, or try the next few ports if it is taken.
+async fn bind_local(preferred: u16) -> Result<(tokio::net::TcpListener, u16), std::io::Error> {
+    let mut last = None;
+    for port in preferred..preferred.saturating_add(20) {
+        match tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port)).await {
+            Ok(l) => return Ok((l, port)),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::AddrInUse, "no free port in range")
+    }))
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW: no extra console flash
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
-    let db = arg_value(&args, "--db").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("./openscan.db"));
-    let port: u16 = arg_value(&args, "--port")
+    let db = arg_value(&args, "--db").map(PathBuf::from).unwrap_or_else(default_db_path);
+    let preferred_port: u16 = arg_value(&args, "--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(8080);
 
     let store = Arc::new(LocalAccountStore::open(&db)?);
     let app = router(store);
+    let (listener, port) = bind_local(preferred_port).await?;
 
-    let addr = format!("127.0.0.1:{}", port);
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-    println!("openscan-client listening on http://{}", addr);
+    let url = format!("http://127.0.0.1:{}/", port);
+    println!("openscan-client listening on {}", url);
     println!("db: {}", db.display());
-    println!("SAFE NOTICE: service binds to localhost only; cookies stay on this machine.");
+    println!("Safe: service binds to localhost only; cookies stay on this machine.");
+
+    // Open the browser automatically after the listener is ready.
+    open_browser(&url);
 
     axum::serve(listener, app).await?;
     Ok(())
