@@ -1031,14 +1031,14 @@ function usd(fen) {
   return n > 0 ? 'US$' + (n / 100).toFixed(2) : '-';
 }
 
-function renderOrderbook(q) {
+function renderOrderbook(q, name) {
   $('lookup-result').hidden = false;
-  const sell = Number(q.steam_sell_usd_fen) || 0;
-  const buy = Number(q.steam_buy_usd_fen) || 0;
-  const sellCount = Number(q.sell_count) || 0;
-  const buyCount = Number(q.buy_count) || 0;
+  const sell = Number(q.steamsell) || 0;
+  const buy = Number(q.steambuy) || 0;
+  const sellCount = Number(q.steamsellnum) || 0;
+  const buyCount = Number(q.steambuynum) || 0;
   $('lookup-result').innerHTML =
-    '<div>' + escapeHtml(q.market_hash_name) + '</div>' +
+    '<div>' + escapeHtml(name) + '</div>' +
     '<div>' + t('lookup_steam_sell') + '：' + usd(sell) +
       (sellCount ? ' · ' + t('lookup_sell_count') + ' ' + sellCount : '') + '</div>' +
     '<div>' + t('lookup_steam_buy') + '：' + usd(buy) +
@@ -1052,11 +1052,11 @@ async function orderbookLookup() {
   setMsg($('pricing-msg'), t('lookup_ing'), true);
   try {
     const q = await api('/api/pricing/orderbook?marketHashName=' + encodeURIComponent(name));
-    if (!q || (Number(q.steam_sell_usd_fen) === 0 && Number(q.steam_buy_usd_fen) === 0)) {
+    if (!q || (Number(q.steamsell) === 0 && Number(q.steambuy) === 0)) {
       setMsg($('pricing-msg'), t('lookup_none'), true);
       return;
     }
-    renderOrderbook(q);
+    renderOrderbook(q, name);
     setMsg($('pricing-msg'), '', true);
   } catch (e) {
     setMsg($('pricing-msg'), e.message, false);
