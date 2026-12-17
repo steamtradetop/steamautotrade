@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -17,6 +17,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::inventory;
+use crate::market;
 use crate::modules::{self, ModuleChangeOutcome};
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
@@ -55,6 +56,13 @@ pub struct ProxyInput {
     pub mode: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct OrderbookQuery {
+    #[serde(rename = "marketHashName")]
+    pub market_hash_name: String,
+    pub appid: Option<i64>,
+}
+
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
 
@@ -90,6 +98,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
+        .route("/api/pricing/orderbook", get(orderbook_lookup))
         .route(
             "/api/modules",
             get(list_modules),
@@ -444,6 +453,18 @@ async fn set_lang(State(st): State<AppState>, Json(input): Json<LangInput>) -> R
     match st.store.set_config(LANG_CONFIG_KEY, &input.lang) {
         Ok(_) => Json(serde_json::json!({ "ok": true, "lang": input.lang })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Look up one item's Steam public orderbook locally (anonymous, USD cents).
+async fn orderbook_lookup(
+    State(st): State<AppState>,
+    Query(params): Query<OrderbookQuery>,
+) -> Response {
+    let appid = params.appid.unwrap_or(market::DEFAULT_APPID);
+    match market::lookup(&st.store, &params.market_hash_name, appid).await {
+        Ok(quote) => Json(serde_json::to_value(&quote).unwrap_or_default()).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }
 
