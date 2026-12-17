@@ -437,11 +437,14 @@ async fn price_all_inventory(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     };
 
+    let proxy_used = proxy::describe(&proxy::resolve(&st.store).await);
+
     let mut scanned = 0usize;
     let mut priced = 0usize;
     let mut failed = 0usize;
     let mut total_sell_fen = 0i64;
     let mut per_account = Vec::new();
+    let mut item_reports = Vec::new();
 
     for s in summaries {
         if let Some(target) = input.account_id {
@@ -465,7 +468,7 @@ async fn price_all_inventory(
                 continue;
             }
             scanned += 1;
-            match scansteam::lookup(&st.store, &name, s.appid).await {
+            match scansteam::lookup_bulk(&st.store, &name, s.appid).await {
                 Ok(outcome) => {
                     let q = outcome.quote;
                     let _ = st.store.apply_item_price(
@@ -481,14 +484,35 @@ async fn price_all_inventory(
                         priced += 1;
                         acct_priced += 1;
                         total_sell_fen += q.steamsell * item.amount;
+                        item_reports.push(serde_json::json!({
+                            "assetid": item.assetid,
+                            "name": name,
+                            "steamsell": q.steamsell,
+                            "steambuy": q.steambuy,
+                            "error": "",
+                        }));
                     } else {
                         failed += 1;
                         acct_failed += 1;
+                        item_reports.push(serde_json::json!({
+                            "assetid": item.assetid,
+                            "name": name,
+                            "steamsell": 0,
+                            "steambuy": 0,
+                            "error": "无有效盘口价",
+                        }));
                     }
                 }
-                Err(_) => {
+                Err(diag) => {
                     failed += 1;
                     acct_failed += 1;
+                    item_reports.push(serde_json::json!({
+                        "assetid": item.assetid,
+                        "name": name,
+                        "steamsell": 0,
+                        "steambuy": 0,
+                        "error": diag,
+                    }));
                 }
             }
         }
@@ -504,8 +528,10 @@ async fn price_all_inventory(
         "scanned": scanned,
         "priced": priced,
         "failed": failed,
+        "proxy_used": proxy_used,
         "total_sell_usd_fen": total_sell_fen,
         "accounts": per_account,
+        "items": item_reports,
     }))
     .into_response()
 }

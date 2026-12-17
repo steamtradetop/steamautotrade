@@ -181,12 +181,36 @@ fn truncate(body: &str, max: usize) -> String {
     }
 }
 
-/// 拉取单个物品的 Steam 公开盘口。代理解析与登录共用 `proxy::resolve`；
-/// 重试最多 5 次（网络错误、非 USD 口径、无买价都可重试），对齐后端 Step3 的换代理重试。
+/// 单品查询默认重试次数：网络错误、非 USD 口径、无买价都可重试，对齐后端 Step3 的换代理重试。
+const SINGLE_ATTEMPTS: u32 = 5;
+/// 批量估价每件的重试次数：批量数量多，快速失败以暴露代理/币种问题。
+const BULK_ATTEMPTS: u32 = 2;
+
+/// 拉取单个物品的 Steam 公开盘口（单品查询默认重试 5 次）。
 pub async fn lookup(
     store: &LocalAccountStore,
     hashname: &str,
     appid: i64,
+) -> Result<LookupOutcome, String> {
+    lookup_with(store, hashname, appid, SINGLE_ATTEMPTS).await
+}
+
+/// 批量估价使用：每件物品只重试 `BULK_ATTEMPTS` 次，避免长时间挂起。
+pub async fn lookup_bulk(
+    store: &LocalAccountStore,
+    hashname: &str,
+    appid: i64,
+) -> Result<LookupOutcome, String> {
+    lookup_with(store, hashname, appid, BULK_ATTEMPTS).await
+}
+
+/// 拉取单个物品的 Steam 公开盘口。代理解析与登录共用 `proxy::resolve`；
+/// 按 `attempts` 重试（网络错误、非 USD 口径、无买价都可重试）。
+pub async fn lookup_with(
+    store: &LocalAccountStore,
+    hashname: &str,
+    appid: i64,
+    attempts: u32,
 ) -> Result<LookupOutcome, String> {
     let hash = hashname.trim().to_string();
     if hash.is_empty() {
@@ -199,7 +223,7 @@ pub async fn lookup(
     let url = build_url(appid, &hash);
 
     let mut last_err = String::new();
-    for attempt in 1..=5u32 {
+    for attempt in 1..=attempts {
         let resp = client
             .get(&url)
             .header("Accept", "*/*")
