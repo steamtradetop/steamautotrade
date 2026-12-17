@@ -410,6 +410,7 @@ const I18N = {
     btn_price_all: 'Price all',
     inv_total_sell: 'Estimated sell value',
     msg_price_all_ing: 'Scanning the orderbook for every item via {proxy} (sequential, with delay)...',
+    msg_price_all_progress: 'Scanning {scanned}/{total}: {current} ({proxy})',
     msg_price_all_ok: 'Priced {priced}, no quote {failed}; estimated sell value {total}. Via {proxy}.',
     msg_price_all_fail: 'Price scan failed: {e}',
     msg_inv_empty: 'No cached inventory items. Click "Stock" to refresh this account.',
@@ -503,6 +504,7 @@ const I18N = {
     btn_price_all: '批量估价',
     inv_total_sell: '预估在售价值',
     msg_price_all_ing: '正在通过 {proxy} 逐个扫描每件饰品盘口（带间隔，避免太快）...',
+    msg_price_all_progress: '正在扫描 {scanned}/{total}：{current}（{proxy}）',
     msg_price_all_ok: '已估价 {priced} 件，暂无盘口 {failed} 件；预估在售价值 {total}。走 {proxy}。',
     msg_price_all_fail: '估价失败：{e}',
     msg_inv_empty: '没有缓存的库存明细。点「库存」先刷新这个账号。',
@@ -557,6 +559,7 @@ function showPage(page) {
   });
   $('page-title').textContent = t('nav_' + page);
   closeCode();
+  if (page !== 'inventory') stopBatchTimers();
   refreshPageData(page);
 }
 
@@ -779,6 +782,7 @@ async function loadInventoryPage() {
     }
     tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
     tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventoryInline(b.getAttribute('data-inventory')));
+    await resumeIfBatchRunning();
   } catch (e) {
     setMsg($('inventory-page-msg'), e.message, false);
   }
@@ -840,6 +844,40 @@ async function showInventory(id) {
 let currentDetailAccount = null;
 let priceReports = [];
 let batchRunning = false;
+let statusTimer = null;
+let inventoryTimer = null;
+
+// 拉取批量估价实时进度：总数、当前正在扫的饰品、已估价/失败计数。
+async function refreshPriceStatus() {
+  try {
+    const p = await api('/api/inventory/price-all/status');
+    if (p.running) {
+      setMsg($('inv-detail-msg'),
+        t('msg_price_all_progress', {
+          scanned: p.scanned, total: p.total,
+          current: p.current || '…', proxy: p.proxy_used || 'direct',
+        }), true);
+    }
+    return p;
+  } catch (_) { return null; }
+}
+
+function stopBatchTimers() {
+  if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+  if (inventoryTimer) { clearInterval(inventoryTimer); inventoryTimer = null; }
+}
+
+// 进入页面时若已有一批在跑，接续展示进度与逐项价格。
+async function resumeIfBatchRunning() {
+  const p = await refreshPriceStatus();
+  if (p && p.running) {
+    batchRunning = true;
+    if (!currentDetailAccount) currentDetailAccount = p.account_id;
+    await showInventoryInline(currentDetailAccount);
+    statusTimer = setInterval(refreshPriceStatus, 1000);
+    inventoryTimer = setInterval(() => showInventoryInline(currentDetailAccount), 1500);
+  }
+}
 
 async function showInventoryInline(id) {
   currentDetailAccount = id;
@@ -902,15 +940,16 @@ async function priceAllInventory() {
   } catch (_) {}
   setMsg($('inv-detail-msg'), t('msg_price_all_ing', { proxy: proxyLabel }), true);
 
-  // 后端逐件写库；轮询明细让已估价的价格实时出现，不必等整批结束。
-  const poll = setInterval(() => showInventoryInline(currentDetailAccount), 1500);
+  // 后端逐件写库：状态轮询显示"正在扫哪一件"，明细轮询让已估价价格逐项出现。
+  statusTimer = setInterval(refreshPriceStatus, 1000);
+  inventoryTimer = setInterval(() => showInventoryInline(currentDetailAccount), 1500);
   try {
     const res = await api('/api/inventory/price-all', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ account_id: Number(currentDetailAccount) }),
     });
-    clearInterval(poll);
+    stopBatchTimers();
     priceReports = res.items || [];
     setMsg($('inv-detail-msg'),
       t('msg_price_all_ok', {
@@ -921,7 +960,7 @@ async function priceAllInventory() {
       true);
     await showInventoryInline(currentDetailAccount);
   } catch (e) {
-    clearInterval(poll);
+    stopBatchTimers();
     setMsg($('inv-detail-msg'), t('msg_price_all_fail', { e: e.message }), false);
   } finally {
     batchRunning = false;
