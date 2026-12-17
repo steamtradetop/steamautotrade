@@ -341,6 +341,8 @@
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
 let accountCache = [];
+let buffPollTimer = null;
+function stopBuffPoll() { if (buffPollTimer) { clearInterval(buffPollTimer); buffPollTimer = null; } }
 
 const I18N = {
   en: {
@@ -401,7 +403,10 @@ const I18N = {
     th_platform: 'Platforms', th_state: 'State',
     plat_steam: 'Steam', plat_buff: 'BUFF',
     state_active: 'Current', state_on: 'Enabled', state_off: 'Disabled',
-    btn_buff: 'BUFF cookie', btn_state_on: 'Enable', btn_state_off: 'Disable', btn_activate: 'Set current',
+    btn_buff: 'BUFF cookie', btn_buff_login: 'BUFF login', btn_buff_paste: 'Paste',
+    buff_login_launching: 'Opening the login window…', buff_login_waiting: 'Please finish login in the popped-up window; it fills in automatically.',
+    buff_login_ing: 'Opening…',
+    btn_state_on: 'Enable', btn_state_off: 'Disable', btn_activate: 'Set current',
     lbl_buff: 'BUFF Cookie (optional)', ph_buff: 'Paste the BUFF session cookie; saved locally only, no BUFF request is made.',
     err_account_exists: 'This account is already bound.', err_account_disabled: 'This account is disabled; enable it first.',
     btn_refresh_inventory: 'Refresh inventory',
@@ -501,7 +506,10 @@ const I18N = {
     th_platform: '平台绑定', th_state: '状态',
     plat_steam: 'Steam', plat_buff: 'BUFF',
     state_active: '当前', state_on: '启用', state_off: '禁用',
-    btn_buff: 'BUFF 凭据', btn_state_on: '启用', btn_state_off: '禁用', btn_activate: '设为当前',
+    btn_buff: 'BUFF 凭据', btn_buff_login: 'BUFF 登录', btn_buff_paste: '手动粘贴',
+    buff_login_launching: '正在打开登录窗口…', buff_login_waiting: '请在弹出的窗口完成登录，成功后自动回填。',
+    buff_login_ing: '打开中…',
+    btn_state_on: '启用', btn_state_off: '禁用', btn_activate: '设为当前',
     lbl_buff: 'BUFF Cookie（可选）', ph_buff: '粘贴 BUFF 会话 Cookie；仅本机保存，客户端不会发起任何 BUFF 请求。',
     err_account_exists: '该账号已绑定，请勿重复添加。', err_account_disabled: '该账号已禁用，请先启用。',
     btn_refresh_inventory: '刷新库存',
@@ -769,7 +777,8 @@ async function loadAccounts() {
           '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
           '<button class="ghost" data-invrefresh="' + a.id + '">' + t('inv_refresh_short') + '</button> ' +
           '<button class="ghost" data-inventory="' + a.id + '">' + t('inv_detail') + '</button> ' +
-          '<button class="ghost" data-buff="' + a.id + '">' + t('btn_buff') + '</button> ' +
+          '<button class="ghost" data-buff-login="' + a.id + '">' + t('btn_buff_login') + '</button> ' +
+          '<button class="ghost" data-buff="' + a.id + '" title="' + t('ph_buff') + '">' + t('btn_buff_paste') + '</button> ' +
           '<button class="ghost" data-activate="' + a.id + '">' + t('btn_activate') + '</button> ' +
           stateBtn +
           '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
@@ -780,6 +789,7 @@ async function loadAccounts() {
     tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
     tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
     tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
+    tbody.querySelectorAll('[data-buff-login]').forEach(b => b.onclick = () => doBuffLogin(b.getAttribute('data-buff-login'), b));
     tbody.querySelectorAll('[data-buff]').forEach(b => b.onclick = () => doBuffCookie(b.getAttribute('data-buff')));
     tbody.querySelectorAll('[data-activate]').forEach(b => b.onclick = () => doActivate(b.getAttribute('data-activate')));
     tbody.querySelectorAll('[data-state]').forEach(b => b.onclick = () => doToggleState(b.getAttribute('data-state')));
@@ -1333,6 +1343,38 @@ async function doDelete(id) {
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
   }
+}
+
+async function doBuffLogin(id, btn) {
+  stopBuffPoll();
+  if (btn) { btn.disabled = true; btn.textContent = t('buff_login_ing'); }
+  setMsg($('login-msg'), t('buff_login_launching'), true);
+  try {
+    const res = await api('/api/accounts/' + id + '/buff-login/start', { method: 'POST' });
+    setMsg($('login-msg'), res.message || t('buff_login_waiting'), true);
+    pollBuffLogin(id);
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = t('btn_buff_login'); }
+  }
+}
+
+function pollBuffLogin(id) {
+  stopBuffPoll();
+  buffPollTimer = setInterval(async () => {
+    let s;
+    try {
+      s = await api('/api/accounts/' + id + '/buff-login/status');
+    } catch (e) {
+      setMsg($('login-msg'), e.message, false);
+      stopBuffPoll();
+      return;
+    }
+    setMsg($('login-msg'), s.message || '', s.state !== 'failed');
+    if (s.state === 'ready') { stopBuffPoll(); loadAccounts(); }
+    else if (s.state === 'failed') { stopBuffPoll(); }
+  }, 2000);
 }
 
 async function doBuffCookie(id) {
