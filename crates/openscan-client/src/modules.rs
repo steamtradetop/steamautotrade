@@ -70,7 +70,7 @@ pub const MODULES: &[ModuleDef] = &[
         id: MODULE_PRICING,
         depends_on: &[],
         default_enabled: false,
-        placeholder: false,
+        placeholder: true,
         label_key: "nav_pricing",
         desc_key: "pricing_desc",
     },

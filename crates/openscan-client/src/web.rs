@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,7 +18,6 @@ use tower_http::services::ServeDir;
 
 use crate::inventory;
 use crate::modules::{self, ModuleChangeOutcome};
-use crate::pricing::{self, SteamDtClient};
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
 use crate::store::{AccountView, LocalAccountStore};
@@ -56,18 +55,6 @@ pub struct ProxyInput {
     pub mode: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct PricingKeyInput {
-    /// Empty string clears the saved local key and falls back to the environment variable.
-    pub key: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct LookupQuery {
-    #[serde(rename = "marketHashName")]
-    pub market_hash_name: String,
-}
-
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
 
@@ -103,8 +90,6 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
-        .route("/api/pricing/key", get(get_pricing_key).post(set_pricing_key))
-        .route("/api/pricing/lookup", get(pricing_lookup))
         .route(
             "/api/modules",
             get(list_modules),
@@ -459,65 +444,6 @@ async fn set_lang(State(st): State<AppState>, Json(input): Json<LangInput>) -> R
     match st.store.set_config(LANG_CONFIG_KEY, &input.lang) {
         Ok(_) => Json(serde_json::json!({ "ok": true, "lang": input.lang })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
-    }
-}
-
-/// Show whether a SteamDT key is configured (presence + length only; the value is never echoed).
-async fn get_pricing_key(State(st): State<AppState>) -> Response {
-    let view = pricing::key_view(&st.store);
-    Json(serde_json::json!({
-        "has_key": view.has_key,
-        "key_len": view.key_len,
-        "source": view.source.as_str(),
-    }))
-    .into_response()
-}
-
-/// Save (or clear) the SteamDT key locally. Nothing is uploaded.
-async fn set_pricing_key(
-    State(st): State<AppState>,
-    Json(input): Json<PricingKeyInput>,
-) -> Response {
-    let key = input.key.trim().to_string();
-    if key.is_empty() {
-        if let Err(e) = st.store.remove_config(pricing::KEY_CONFIG_KEY) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
-        }
-        return Json(serde_json::json!({
-            "ok": true,
-            "message": "行情 Key 已清除；将改用环境变量（若已配置）",
-        }))
-        .into_response();
-    }
-    match st.store.set_config(pricing::KEY_CONFIG_KEY, &key) {
-        Ok(_) => Json(serde_json::json!({
-            "ok": true,
-            "message": "行情 Key 已保存在本机",
-        }))
-        .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
-    }
-}
-
-/// Look up one item's market quote from the SteamDT open platform.
-async fn pricing_lookup(
-    State(st): State<AppState>,
-    Query(params): Query<LookupQuery>,
-) -> Response {
-    let (key, _source) = pricing::resolve_key(&st.store);
-    let client = match SteamDtClient::new(&key) {
-        Ok(c) => c,
-        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
-    };
-    let name = params.market_hash_name.trim().to_string();
-    match client.lookup(&name).await {
-        Ok(Some(quote)) => Json(serde_json::to_value(&quote).unwrap_or_default()).into_response(),
-        Ok(None) => Json(serde_json::json!({
-            "quote": null,
-            "message": "该物品暂无有效行情",
-        }))
-        .into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     }
 }
 

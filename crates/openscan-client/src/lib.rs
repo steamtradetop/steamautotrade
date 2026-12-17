@@ -6,7 +6,6 @@
 
 pub mod inventory;
 pub mod modules;
-pub mod pricing;
 pub mod proxy;
 pub mod salt;
 pub mod store;
@@ -25,9 +24,10 @@ impl Client {
         Err(ClientError::NotImplemented)
     }
 
-    /// Collect item market data -> upload (monetary unit: fen, see svcbase::Fen).
+    /// Collect item market data locally (monetary unit: fen, see svcbase::Fen),
+    /// then upload to the center. Prices may also be served back from the center.
     pub fn scan(&self) -> Result<Vec<ScanItem>, ClientError> {
-        // TODO: SteamDT /base + /price/batch -> convert to fen
+        // TODO: local Steam orderbook scan -> upload to center
         Ok(vec![])
     }
 
