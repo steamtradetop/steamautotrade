@@ -28,9 +28,11 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         match Command::new("tasklist")
             .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW: no console flash on double-click
             .output()
         {
             Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
@@ -89,10 +91,12 @@ fn acquire_instance_lock(dir: &Path) -> Option<InstanceGuard> {
 fn wait_for_pid_exit(pid: u32) {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
         use std::process::Command;
         loop {
             let out = Command::new("tasklist")
                 .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
                 .output();
             let running = match out {
                 Ok(o) => {
