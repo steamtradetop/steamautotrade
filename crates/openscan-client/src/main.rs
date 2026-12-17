@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use openscan_client::store::LocalAccountStore;
 use openscan_client::web::router;
@@ -181,16 +182,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         openscan_client::update::ensure_watchdog(dir);
     }
 
-    // Silently check GitHub on startup: if a newer release exists, download,
-    // verify, install and restart without waiting for a click in the Web UI.
+    // Check GitHub on a schedule: once shortly after startup, then once every
+    // 24 hours. When a newer release exists, download, verify, install and
+    // restart automatically — no click in the Web UI required.
     {
         let auto_store = store.clone();
         tokio::spawn(async move {
-            let resolved = openscan_client::proxy::resolve_for_login(&auto_store).await;
-            if let Ok(info) = openscan_client::update::check(&resolved).await {
-                if info.available {
-                    let _ = openscan_client::update::install(&resolved).await;
+            const FIRST_CHECK_DELAY: Duration = Duration::from_secs(20);
+            const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+            tokio::time::sleep(FIRST_CHECK_DELAY).await;
+            loop {
+                let resolved = openscan_client::proxy::resolve_for_login(&auto_store).await;
+                if let Ok(info) = openscan_client::update::check(&resolved).await {
+                    if info.available {
+                        let _ = openscan_client::update::install(&resolved).await;
+                    }
                 }
+                tokio::time::sleep(CHECK_INTERVAL).await;
             }
         });
     }

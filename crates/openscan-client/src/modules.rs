@@ -1,8 +1,8 @@
 //! Local pluggable module registry (open source).
 //!
 //! A module is a first-class capability unit (see docs `02_功能模型.md` §7): the
-//! app market module is enabled by default to bootstrap the rest; every other
-//! module starts disabled and is turned on/off by the user from the market.
+//! app market and about pages are enabled by default to bootstrap the rest; every
+//! other module starts disabled and is turned on/off by the user from the market.
 //! Only enabled modules appear in the sidebar / home. Activation stores a flag
 //! in the local SQLite; nothing is uploaded.
 //!
@@ -85,7 +85,7 @@ pub const MODULES: &[ModuleDef] = &[
     ModuleDef {
         id: MODULE_ABOUT,
         depends_on: &[],
-        default_enabled: false,
+        default_enabled: true,
         placeholder: false,
         label_key: "nav_about",
         desc_key: "about_desc",
@@ -223,10 +223,20 @@ fn enable_chain<S: ModuleStore>(
 }
 
 /// Disable a module. Also disables dependents that would otherwise lose a
-/// dependency, so the sidebar never shows a broken module.
+/// dependency, so the sidebar never shows a broken module. Built-in modules
+/// (market, about) cannot be disabled.
 pub fn disable_module<S: ModuleStore>(store: &S, id: &str) -> Result<ModuleChangeOutcome, String> {
-    if def(id).is_none() {
-        return Err(format!("unknown module: {}", id));
+    let def = match def(id) {
+        Some(d) => d,
+        None => return Err(format!("unknown module: {}", id)),
+    };
+    if def.default_enabled {
+        return Ok(ModuleChangeOutcome {
+            ok: false,
+            message: "built-in module cannot be disabled".into(),
+            missing_deps: vec![],
+            affected: vec![],
+        });
     }
     let mut affected = vec![id.to_string()];
     store.set_module_enabled(id, false)?;
@@ -297,6 +307,15 @@ mod tests {
         let store = MemStore::new();
         assert!(store.module_enabled(MODULE_MARKET).unwrap());
         assert!(!store.module_enabled(MODULE_ACCOUNTS).unwrap());
+    }
+
+    #[test]
+    fn about_is_default_on_and_undisablable() {
+        let store = MemStore::new();
+        assert!(store.module_enabled(MODULE_ABOUT).unwrap());
+        let res = disable_module(&store, MODULE_ABOUT).unwrap();
+        assert!(!res.ok);
+        assert!(store.module_enabled(MODULE_ABOUT).unwrap());
     }
 
     #[test]
