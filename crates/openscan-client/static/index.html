@@ -504,7 +504,19 @@ function showPage(page) {
   });
   $('page-title').textContent = t('nav_' + page);
   closeCode();
-  if (page === 'about') checkUpdate();
+  refreshPageData(page);
+}
+
+// Reload the data behind the page being shown, so switching in always reflects
+// the latest local state instead of a stale first-render.
+function refreshPageData(page) {
+  switch (page) {
+    case 'accounts': loadAccounts(); break;
+    case 'inventory': loadInventoryPage(); break;
+    case 'settings': loadSalt(); loadProxy(); break;
+    case 'about': checkUpdate(); break;
+    default: break;
+  }
 }
 
 function renderSidebar() {
