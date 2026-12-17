@@ -17,7 +17,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::inventory;
-use crate::market;
+use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
@@ -461,8 +461,8 @@ async fn orderbook_lookup(
     State(st): State<AppState>,
     Query(params): Query<OrderbookQuery>,
 ) -> Response {
-    let appid = params.appid.unwrap_or(market::DEFAULT_APPID);
-    match market::lookup(&st.store, &params.market_hash_name, appid).await {
+    let appid = params.appid.unwrap_or(scansteam::DEFAULT_APPID);
+    match scansteam::lookup(&st.store, &params.market_hash_name, appid).await {
         Ok(quote) => Json(serde_json::to_value(&quote).unwrap_or_default()).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
