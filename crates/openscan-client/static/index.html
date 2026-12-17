@@ -191,6 +191,9 @@
       <div class="card" id="inv-detail-card" hidden>
         <div class="card-head">
           <h2 data-i18n="h_inventory"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-price-all" data-i18n="btn_price_all"></button>
+          </div>
         </div>
         <div id="inv-detail-status" class="proxy-status"></div>
         <table style="margin-top:12px">
@@ -404,6 +407,11 @@ const I18N = {
     msg_inv_refresh_all_ing: 'Refreshing inventory for all accounts (sequential, with delay)...',
     msg_inv_refresh_all_ok: '{msg}',
     msg_inv_detail_fail: 'Could not load inventory details: {e}',
+    btn_price_all: 'Price all',
+    inv_total_sell: 'Estimated sell value',
+    msg_price_all_ing: 'Scanning the orderbook for every item (sequential, with delay)...',
+    msg_price_all_ok: 'Priced {priced}, no quote {failed}; estimated sell value {total}.',
+    msg_price_all_fail: 'Price scan failed: {e}',
     msg_inv_empty: 'No cached inventory items. Click "Stock" to refresh this account.',
     empty: 'No accounts yet. Click "Add account" to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
@@ -492,6 +500,11 @@ const I18N = {
     msg_inv_refresh_all_ing: '正在逐个刷新所有账号库存（带间隔，避免太快）...',
     msg_inv_refresh_all_ok: '{msg}',
     msg_inv_detail_fail: '读取库存明细失败：{e}',
+    btn_price_all: '批量估价',
+    inv_total_sell: '预估在售价值',
+    msg_price_all_ing: '正在逐个扫描每件饰品盘口（带间隔，避免太快）...',
+    msg_price_all_ok: '已估价 {priced} 件，暂无盘口 {failed} 件；预估在售价值 {total}。',
+    msg_price_all_fail: '估价失败：{e}',
     msg_inv_empty: '没有缓存的库存明细。点「库存」先刷新这个账号。',
     empty: '还没有账号，点「添加账号」开始使用。',
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
@@ -824,7 +837,10 @@ async function showInventory(id) {
 
 // Inventory items rendered inline below the account table on the Inventory page
 // (no modal overlay).
+let currentDetailAccount = null;
+
 async function showInventoryInline(id) {
+  currentDetailAccount = id;
   const card = $('inv-detail-card');
   card.hidden = false;
   $('inv-detail-status').innerHTML = '';
@@ -833,6 +849,7 @@ async function showInventoryInline(id) {
   try {
     const data = await api('/api/accounts/' + id + '/inventory');
     const s = data.summary;
+    let totalSell = 0;
     if (s) {
       let statusText = t('inv_status_never');
       if (s.status === 'ok') statusText = t('inv_status_ok');
@@ -847,17 +864,45 @@ async function showInventoryInline(id) {
       return;
     }
     for (const item of data.items) {
+      const sell = Number(item.steamsell) || 0;
+      totalSell += sell * Number(item.amount || 0);
       const tr = document.createElement('tr');
       tr.innerHTML =
         '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
-        '<td>' + formatPrice(item.sellprice_fen) + '</td>' +
+        '<td>' + usd(sell) + '</td>' +
         '<td>' + item.amount + '</td>' +
         '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
         '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
       itbody.appendChild(tr);
     }
+    if (totalSell > 0) {
+      $('inv-detail-status').insertAdjacentHTML('beforeend',
+        '<div>' + t('inv_total_sell') + '：' + usd(totalSell) + '</div>');
+    }
   } catch (e) {
     setMsg($('inv-detail-msg'), t('msg_inv_detail_fail', {e:e.message}), false);
+  }
+}
+
+async function priceAllInventory() {
+  const btn = $('btn-price-all');
+  if (!currentDetailAccount) return;
+  btn.disabled = true;
+  setMsg($('inv-detail-msg'), t('msg_price_all_ing'), true);
+  try {
+    const res = await api('/api/inventory/price-all', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account_id: Number(currentDetailAccount) }),
+    });
+    setMsg($('inv-detail-msg'),
+      t('msg_price_all_ok', { priced: res.priced, failed: res.failed, total: usd(res.total_sell_usd_fen || 0) }),
+      true);
+    await showInventoryInline(currentDetailAccount);
+  } catch (e) {
+    setMsg($('inv-detail-msg'), t('msg_price_all_fail', { e: e.message }), false);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1208,6 +1253,7 @@ document.addEventListener('keydown', (e) => {
 $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-refresh-inventory').onclick = refreshAllInventory;
+$('btn-price-all').onclick = priceAllInventory;
 $('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
 $('inventory-modal').addEventListener('click', (e) => {
   if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;
