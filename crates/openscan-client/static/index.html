@@ -188,6 +188,23 @@
         <div id="inv-empty" class="empty" style="display:none" data-i18n="inv_page_empty"></div>
         <div class="note" data-i18n="note_inventory"></div>
       </div>
+      <div class="card" id="inv-detail-card" hidden>
+        <div class="card-head">
+          <h2 data-i18n="h_inventory"></h2>
+        </div>
+        <div id="inv-detail-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_item"></th><th data-i18n="th_type"></th>
+              <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
+              <th data-i18n="th_marketable"></th>
+            </tr>
+          </thead>
+          <tbody id="inv-detail-tbody"></tbody>
+        </table>
+        <div id="inv-detail-msg" class="msg"></div>
+      </div>
       <div id="inventory-page-msg" class="msg"></div>
     </section>
 
@@ -689,6 +706,11 @@ async function loadInventoryPage() {
   if (!isEnabled('inventory')) return;
   const tbody = $('inv-tbody');
   tbody.innerHTML = '';
+  // Reset the inline detail area; it reappears only when an account is picked.
+  $('inv-detail-card').hidden = true;
+  $('inv-detail-status').innerHTML = '';
+  $('inv-detail-tbody').innerHTML = '';
+  setMsg($('inv-detail-msg'), '', true);
   try {
     const [accounts, invList] = await Promise.all([
       api('/api/accounts').catch(() => []),
@@ -720,7 +742,7 @@ async function loadInventoryPage() {
       tbody.appendChild(tr);
     }
     tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
-    tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
+    tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventoryInline(b.getAttribute('data-inventory')));
   } catch (e) {
     setMsg($('inventory-page-msg'), e.message, false);
   }
@@ -767,6 +789,45 @@ async function showInventory(id) {
     }
   } catch (e) {
     setMsg($('inventory-msg'), t('msg_inv_detail_fail', {e:e.message}), false);
+  }
+}
+
+// Inventory items rendered inline below the account table on the Inventory page
+// (no modal overlay).
+async function showInventoryInline(id) {
+  const card = $('inv-detail-card');
+  card.hidden = false;
+  $('inv-detail-status').innerHTML = '';
+  $('inv-detail-tbody').innerHTML = '';
+  setMsg($('inv-detail-msg'), '', true);
+  try {
+    const data = await api('/api/accounts/' + id + '/inventory');
+    const s = data.summary;
+    if (s) {
+      let statusText = t('inv_status_never');
+      if (s.status === 'ok') statusText = t('inv_status_ok');
+      if (s.status === 'error') statusText = t('inv_status_error') + (s.last_error ? ' · ' + escapeHtml(s.last_error) : '');
+      $('inv-detail-status').innerHTML =
+        '<div>' + t('th_inventory') + ': ' + s.total_items + ' · ' + t('th_tradable') + ': ' + s.tradable_items + '</div>' +
+        '<div>' + t('th_inventory_refreshed') + ': ' + escapeHtml(s.last_refresh_at || '-') + ' · ' + t('th_inventory_status') + ': ' + statusText + '</div>';
+    }
+    const itbody = $('inv-detail-tbody');
+    if (!data.items || !data.items.length) {
+      itbody.innerHTML = '<tr><td colspan="5" class="empty">' + t('msg_inv_empty') + '</td></tr>';
+      return;
+    }
+    for (const item of data.items) {
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
+        '<td>' + escapeHtml(item.item_type || '-') + '</td>' +
+        '<td>' + item.amount + '</td>' +
+        '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
+        '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
+      itbody.appendChild(tr);
+    }
+  } catch (e) {
+    setMsg($('inv-detail-msg'), t('msg_inv_detail_fail', {e:e.message}), false);
   }
 }
 
