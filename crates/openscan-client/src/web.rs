@@ -2,7 +2,7 @@
 //! Binds to 127.0.0.1 only: account data and cookies stay on the user's machine.
 //! Exposes account CRUD and a login trigger that calls the shared `steam-login` algorithm.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
@@ -21,13 +21,34 @@ use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
-use crate::store::{AccountView, LocalAccountStore};
+use crate::store::{AccountView, InventoryItem, LocalAccountStore};
 use crate::update;
+
+/// 批量估价的实时进度（前端轮询展示"正在扫哪一件"）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PriceProgress {
+    /// 是否有一批估价正在进行。
+    pub running: bool,
+    /// 是否已结束（结束后保留最后一次汇总，供前端读取）。
+    pub finished: bool,
+    pub account_id: i64,
+    /// 待扫描饰品总数（名称非空）。
+    pub total: usize,
+    pub scanned: usize,
+    pub priced: usize,
+    pub failed: usize,
+    /// 当前正在扫描的饰品名。
+    pub current: String,
+    /// 本次使用的代理标签（不含账号密码）。
+    pub proxy_used: String,
+    pub total_sell_usd_fen: i64,
+}
 
 /// Shared application state.
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<LocalAccountStore>,
+    pub price_progress: Arc<Mutex<PriceProgress>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,7 +109,10 @@ fn msg(ok: bool, message: impl Into<String>) -> Json<ApiMsg> {
 }
 
 pub fn router(store: Arc<LocalAccountStore>) -> Router {
-    let state = AppState { store };
+    let state = AppState {
+        store,
+        price_progress: Arc::new(Mutex::new(PriceProgress::default())),
+    };
     Router::new()
         .route("/", get(index))
         .route("/api/accounts", get(list_accounts).post(add_account))
@@ -103,6 +127,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/inventory", get(list_inventory))
         .route("/api/inventory/refresh-all", post(refresh_all_inventory))
         .route("/api/inventory/price-all", post(price_all_inventory))
+        .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
@@ -432,6 +457,14 @@ async fn price_all_inventory(
     State(st): State<AppState>,
     Json(input): Json<PriceAllInput>,
 ) -> Response {
+    // 同一时刻只允许一批估价进行中，避免重复打 Steam。
+    {
+        let prog = st.price_progress.lock().unwrap();
+        if prog.running {
+            return (StatusCode::CONFLICT, msg(false, "batch pricing already running")).into_response();
+        }
+    }
+
     let summaries = match st.store.inventory_summaries() {
         Ok(v) => v,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
@@ -439,13 +472,8 @@ async fn price_all_inventory(
 
     let proxy_used = proxy::describe(&proxy::resolve(&st.store).await);
 
-    let mut scanned = 0usize;
-    let mut priced = 0usize;
-    let mut failed = 0usize;
-    let mut total_sell_fen = 0i64;
-    let mut per_account = Vec::new();
-    let mut item_reports = Vec::new();
-
+    // 先汇总待扫描清单（名称非空），便于前端显示总数与进度。
+    let mut work: Vec<(i64, i64, InventoryItem)> = Vec::new();
     for s in summaries {
         if let Some(target) = input.account_id {
             if target != s.account_id {
@@ -456,54 +484,77 @@ async fn price_all_inventory(
             Ok(v) => v,
             Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
         };
-        let mut acct_priced = 0usize;
-        let mut acct_failed = 0usize;
-
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                tokio::time::sleep(Duration::from_millis(700)).await;
-            }
-            let name = item.market_name.trim().to_string();
-            if name.is_empty() {
+        for item in items {
+            if item.market_name.trim().is_empty() {
                 continue;
             }
-            scanned += 1;
-            match scansteam::lookup_bulk(&st.store, &name, s.appid).await {
-                Ok(outcome) => {
-                    let q = outcome.quote;
-                    let _ = st.store.apply_item_price(
-                        s.account_id,
-                        s.appid,
-                        &item.assetid,
-                        q.steamsell,
-                        q.steambuy,
-                    );
-                    // Persist the daily snapshot the same way the single lookup does.
-                    let _ = st.store.save_price_history(s.appid, &name, &q);
-                    if q.steamsell > 0 {
-                        priced += 1;
-                        acct_priced += 1;
-                        total_sell_fen += q.steamsell * item.amount;
-                        item_reports.push(serde_json::json!({
-                            "assetid": item.assetid,
-                            "name": name,
-                            "steamsell": q.steamsell,
-                            "steambuy": q.steambuy,
-                            "error": "",
-                        }));
-                    } else {
-                        failed += 1;
-                        acct_failed += 1;
-                        item_reports.push(serde_json::json!({
-                            "assetid": item.assetid,
-                            "name": name,
-                            "steamsell": 0,
-                            "steambuy": 0,
-                            "error": "无有效盘口价",
-                        }));
-                    }
-                }
-                Err(diag) => {
+            work.push((s.account_id, s.appid, item));
+        }
+    }
+    let total = work.len();
+
+    {
+        let mut prog = st.price_progress.lock().unwrap();
+        *prog = PriceProgress {
+            running: true,
+            finished: false,
+            account_id: input.account_id.unwrap_or(0),
+            total,
+            scanned: 0,
+            priced: 0,
+            failed: 0,
+            current: String::new(),
+            proxy_used: proxy_used.clone(),
+            total_sell_usd_fen: 0,
+        };
+    }
+
+    let mut scanned = 0usize;
+    let mut priced = 0usize;
+    let mut failed = 0usize;
+    let mut total_sell_fen = 0i64;
+    let mut per_account = Vec::new();
+    let mut item_reports = Vec::new();
+    let mut acct_counters: Vec<(i64, usize, usize)> = Vec::new();
+
+    for (account_id, appid, item) in work {
+        if scanned > 0 {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+        let name = item.market_name.trim().to_string();
+
+        {
+            let mut prog = st.price_progress.lock().unwrap();
+            prog.current = name.clone();
+        }
+        scanned += 1;
+
+        let mut acct_priced = 0usize;
+        let mut acct_failed = 0usize;
+        match scansteam::lookup_bulk(&st.store, &name, appid).await {
+            Ok(outcome) => {
+                let q = outcome.quote;
+                let _ = st.store.apply_item_price(
+                    account_id,
+                    appid,
+                    &item.assetid,
+                    q.steamsell,
+                    q.steambuy,
+                );
+                // Persist the daily snapshot the same way the single lookup does.
+                let _ = st.store.save_price_history(appid, &name, &q);
+                if q.steamsell > 0 {
+                    priced += 1;
+                    acct_priced += 1;
+                    total_sell_fen += q.steamsell * item.amount;
+                    item_reports.push(serde_json::json!({
+                        "assetid": item.assetid,
+                        "name": name,
+                        "steamsell": q.steamsell,
+                        "steambuy": q.steambuy,
+                        "error": "",
+                    }));
+                } else {
                     failed += 1;
                     acct_failed += 1;
                     item_reports.push(serde_json::json!({
@@ -511,16 +562,56 @@ async fn price_all_inventory(
                         "name": name,
                         "steamsell": 0,
                         "steambuy": 0,
-                        "error": diag,
+                        "error": "无有效盘口价",
                     }));
                 }
             }
+            Err(diag) => {
+                failed += 1;
+                acct_failed += 1;
+                item_reports.push(serde_json::json!({
+                    "assetid": item.assetid,
+                    "name": name,
+                    "steamsell": 0,
+                    "steambuy": 0,
+                    "error": diag,
+                }));
+            }
         }
+
+        if let Some(slot) = acct_counters.iter_mut().find(|(id, _, _)| *id == account_id) {
+            slot.1 += acct_priced;
+            slot.2 += acct_failed;
+        } else {
+            acct_counters.push((account_id, acct_priced, acct_failed));
+        }
+
+        {
+            let mut prog = st.price_progress.lock().unwrap();
+            prog.scanned = scanned;
+            prog.priced = priced;
+            prog.failed = failed;
+            prog.total_sell_usd_fen = total_sell_fen;
+        }
+    }
+
+    for (account_id, ap, af) in &acct_counters {
         per_account.push(serde_json::json!({
-            "account_id": s.account_id,
-            "priced": acct_priced,
-            "failed": acct_failed,
+            "account_id": account_id,
+            "priced": ap,
+            "failed": af,
         }));
+    }
+
+    {
+        let mut prog = st.price_progress.lock().unwrap();
+        prog.running = false;
+        prog.finished = true;
+        prog.current = String::new();
+        prog.scanned = scanned;
+        prog.priced = priced;
+        prog.failed = failed;
+        prog.total_sell_usd_fen = total_sell_fen;
     }
 
     Json(serde_json::json!({
@@ -534,6 +625,12 @@ async fn price_all_inventory(
         "items": item_reports,
     }))
     .into_response()
+}
+
+/// 批量估价实时进度（前端轮询：当前扫描到哪一件、已估价/失败计数）。
+async fn price_all_status(State(st): State<AppState>) -> Response {
+    let prog = st.price_progress.lock().unwrap().clone();
+    Json(prog).into_response()
 }
 
 /// Show salt metadata only (source + length), never the value itself.
