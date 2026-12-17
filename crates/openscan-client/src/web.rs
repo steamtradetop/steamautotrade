@@ -63,6 +63,13 @@ pub struct OrderbookQuery {
     pub appid: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct HistoryQuery {
+    #[serde(rename = "marketHashName")]
+    pub market_hash_name: String,
+    pub days: Option<i64>,
+}
+
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
 
@@ -99,6 +106,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
         .route("/api/pricing/orderbook", get(orderbook_lookup))
+        .route("/api/pricing/history", get(pricing_history))
         .route(
             "/api/modules",
             get(list_modules),
@@ -463,8 +471,25 @@ async fn orderbook_lookup(
 ) -> Response {
     let appid = params.appid.unwrap_or(scansteam::DEFAULT_APPID);
     match scansteam::lookup(&st.store, &params.market_hash_name, appid).await {
-        Ok(quote) => Json(serde_json::to_value(&quote).unwrap_or_default()).into_response(),
+        Ok(quote) => {
+            // Persist the snapshot to the local daily history (trend later). Save failure
+            // must not invalidate the successful lookup.
+            let _ = st.store.save_price_history(appid, params.market_hash_name.trim(), &quote);
+            Json(serde_json::to_value(&quote).unwrap_or_default()).into_response()
+        }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// Recent daily price history for one item (newest first).
+async fn pricing_history(
+    State(st): State<AppState>,
+    Query(params): Query<HistoryQuery>,
+) -> Response {
+    let days = params.days.unwrap_or(30).clamp(1, 365);
+    match st.store.price_history(params.market_hash_name.trim(), days) {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
 
