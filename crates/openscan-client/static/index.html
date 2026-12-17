@@ -81,6 +81,16 @@
   .modal .row > label { flex:1 1 220px; }
   .modal .row > label:nth-child(3) { flex:1 1 100%; }
   .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+  .market-card { display:flex; align-items:center; gap:14px; padding:14px 4px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .market-card:last-child { border-bottom:none; }
+  .market-info { flex:1 1 260px; min-width:0; }
+  .market-name { font-weight:600; font-size:14px; }
+  .market-desc { color:var(--mut); font-size:12px; margin-top:3px; }
+  .market-deps { color:var(--mut); font-size:11px; margin-top:4px; }
+  .market-deps .miss { color:var(--bad); }
+  .market-actions { display:flex; gap:8px; align-items:center; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; background:rgba(139,148,158,.15); color:var(--mut); margin-left:6px; }
+  .tag.soon { background:rgba(88,166,255,.15); color:var(--acc); }
   @media (max-width:760px) {
     .app { flex-direction:column; }
     .sidebar { width:100%; flex:none; height:auto; position:static; padding:12px; }
@@ -96,10 +106,13 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">Steamtop</div>
-    <nav>
-      <button class="nav-item active" data-page="accounts" data-i18n="nav_accounts"></button>
-      <button class="nav-item" data-page="settings" data-i18n="nav_settings"></button>
-      <button class="nav-item" data-page="about" data-i18n="nav_about"></button>
+    <nav id="sidebar-nav">
+      <button class="nav-item active" data-page="market" data-i18n="nav_market"></button>
+      <button class="nav-item" data-page="accounts" data-i18n="nav_accounts" hidden></button>
+      <button class="nav-item" data-page="inventory" data-i18n="nav_inventory" hidden></button>
+      <button class="nav-item" data-page="pricing" data-i18n="nav_pricing" hidden></button>
+      <button class="nav-item" data-page="settings" data-i18n="nav_settings" hidden></button>
+      <button class="nav-item" data-page="about" data-i18n="nav_about" hidden></button>
     </nav>
     <div class="side-foot" data-i18n="side_foot"></div>
   </aside>
@@ -116,14 +129,24 @@
       </div>
     </div>
 
-    <section id="page-accounts" class="page">
+    <section id="page-market" class="page">
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_market"></h2>
+        </div>
+        <div class="note" data-i18n="market_intro"></div>
+        <div id="market-list"></div>
+        <div id="market-msg" class="msg"></div>
+      </div>
+    </section>
+
+    <section id="page-accounts" class="page" hidden>
       <div class="card">
         <div class="card-head">
           <h2 data-i18n="h_accounts"></h2>
           <div class="toolbar">
             <button id="btn-add-open" data-i18n="btn_add_open"></button>
             <button class="ghost" id="btn-refresh" data-i18n="btn_refresh"></button>
-            <button class="ghost" id="btn-refresh-inventory" data-i18n="btn_refresh_inventory"></button>
           </div>
         </div>
         <table id="tbl">
@@ -138,9 +161,40 @@
           <tbody id="tbody"></tbody>
         </table>
         <div id="empty" class="empty" style="display:none" data-i18n="empty"></div>
-        <div class="note" data-i18n="note_inventory"></div>
       </div>
       <div id="login-msg" class="msg"></div>
+    </section>
+
+    <section id="page-inventory" class="page" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_inventory_page"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-refresh-inventory" data-i18n="btn_refresh_inventory"></button>
+          </div>
+        </div>
+        <table id="inv-tbl">
+          <thead>
+            <tr>
+              <th data-i18n="th_account"></th>
+              <th data-i18n="th_inventory"></th><th data-i18n="th_tradable"></th>
+              <th data-i18n="th_inventory_refreshed"></th><th data-i18n="th_inventory_status"></th>
+              <th data-i18n="th_action"></th>
+            </tr>
+          </thead>
+          <tbody id="inv-tbody"></tbody>
+        </table>
+        <div id="inv-empty" class="empty" style="display:none" data-i18n="inv_page_empty"></div>
+        <div class="note" data-i18n="note_inventory"></div>
+      </div>
+      <div id="inventory-page-msg" class="msg"></div>
+    </section>
+
+    <section id="page-pricing" class="page" hidden>
+      <div class="card">
+        <h2 data-i18n="h_pricing"></h2>
+        <div class="empty" data-i18n="pricing_placeholder"></div>
+      </div>
     </section>
 
     <section id="page-settings" class="page" hidden>
@@ -257,9 +311,24 @@ const tbody = $('tbody');
 
 const I18N = {
   en: {
-    nav_accounts: 'Accounts', nav_settings: 'General settings', nav_about: 'About',
+    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_settings: 'General settings', nav_about: 'About',
     side_foot: 'Local only · 127.0.0.1',
-    subtitle: 'Local Steam account manager · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
+    subtitle: 'Local Steam toolkit · modules are turned on in the app market · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
+    h_market: 'App market',
+    market_intro: 'Turn modules on or off here. Only enabled modules show in the sidebar; nothing is uploaded.',
+    market_desc: 'Manage which modules are available — this entry stays on by default.',
+    accounts_desc: 'Bind Steam accounts, log in to refresh the Cookie, view the 2FA code.',
+    inventory_desc: 'Read-only CS2 inventory snapshot for the bound accounts.',
+    pricing_desc: 'Look up item prices and compare across platforms (placeholder).',
+    settings_desc: 'Proxy, SDA salt, updates and language used by the login flow.',
+    about_desc: 'About this client and its local-only data promise.',
+    dep_prefix: 'Depends on:',
+    dep_missing: 'off',
+    btn_enable: 'Enable', btn_disable: 'Disable',
+    msg_module_on: 'Module enabled.', msg_module_on_chain: 'Enabled together with {n} related modules.', msg_module_off: 'Module disabled.',
+    msg_module_blocked: 'Cannot enable: {deps}', msg_module_err: 'Request failed: {e}',
+    h_pricing: 'Pricing &amp; price check',
+    pricing_placeholder: 'Price checking is coming in the next release. The lookup entry and menu are ready; real market data will be wired up later.',
     h_accounts: 'My accounts', btn_add_open: 'Add account', btn_cancel: 'Cancel', btn_refresh: 'Refresh',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
     lbl_pwd: 'Password', ph_pwd: 'account password', lbl_sda: 'SDA JSON (plaintext)', ph_sda: 'paste the JSON containing shared_secret, e.g. {"shared_secret":"..."}',
@@ -294,6 +363,8 @@ const I18N = {
     th_inventory_status: 'Status', note_inventory: 'Inventory is read directly from Steam with your saved Cookie, cached in Steamtop.db. No prices or orders are touched.',
     inv_none: 'not loaded', inv_status_ok: 'ok', inv_status_error: 'error', inv_status_never: 'never',
     inv_detail: 'Details', inv_refresh_short: 'Stock', h_inventory: 'Inventory details',
+    h_inventory_page: 'Inventory',
+    inv_page_empty: 'No inventory cached yet. Refresh once for the bound accounts.',
     th_item: 'Item', th_type: 'Type', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
     msg_inv_refresh_ing: 'Refreshing inventory for account #{id}...',
     msg_inv_refresh_ok: 'Inventory refreshed: {n} items, {t} tradable.',
@@ -322,15 +393,29 @@ const I18N = {
     about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
   },
   zh: {
-    nav_accounts: '账号列表', nav_settings: '通用设置', nav_about: '关于我们',
+    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_settings: '通用设置', nav_about: '关于我们',
     side_foot: '仅本机 · 127.0.0.1',
-    subtitle: '本地 Steam 账号管理 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
+    subtitle: '本地 Steam 工具箱 · 模块在应用市场里按需开启 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
+    h_market: '应用市场',
+    market_intro: '在这里开启或关闭模块。只有已激活的模块才会出现在左侧菜单，所有设置只存本机。',
+    market_desc: '管理可用模块的入口，默认保持开启。',
+    accounts_desc: '绑定 Steam 账号、登录刷新 Cookie、查看二次验证码。',
+    inventory_desc: '读取已绑定账号的 CS2 库存快照（只读）。',
+    pricing_desc: '按饰品查价并对比各平台行情（占位，暂未接入）。',
+    settings_desc: '登录流程用到的代理、SDA salt、更新与语言设置。',
+    about_desc: '关于本客户端与“数据只存本机”的说明。',
+    dep_prefix: '依赖：',
+    dep_missing: '未开启',
+    btn_enable: '开启', btn_disable: '关闭',
+    msg_module_on: '模块已开启。', msg_module_on_chain: '已连同 {n} 个相关模块一起开启。', msg_module_off: '模块已关闭。',
+    msg_module_blocked: '无法开启：{deps}', msg_module_err: '操作失败：{e}',
+    h_pricing: '行情查价',
+    pricing_placeholder: '查价功能将在下一版本接入。菜单与入口已就绪，真实行情数据后续接上。',
     h_accounts: '我的账号', btn_add_open: '添加账号', btn_cancel: '取消', btn_refresh: '刷新',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
     lbl_pwd: '密码', ph_pwd: '账号密码', lbl_sda: 'SDA JSON（明文）', ph_sda: '粘贴含 shared_secret 的 JSON，例如 {"shared_secret":"..."}',
     btn_add: '保存账号', note_add: 'SDA 请直接粘贴明文 JSON（maFile 内容）。客户端会用本地 salt 加密后再存入 SQLite，你无需手动加密。若粘贴的是已加密的 base64，也能识别保存（需在「通用设置」里设置对应的 salt）。',
-    h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',
-    btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
+    h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',    btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
     h_update: '软件更新', btn_update_check: '检查更新', btn_update_install: '立即更新并重启',
@@ -359,6 +444,8 @@ const I18N = {
     th_inventory_status: '状态', note_inventory: '库存用本地保存的 Cookie 从 Steam 直接读取，并缓存在 Steamtop.db；不涉及估价，也不下单。',
     inv_none: '未加载', inv_status_ok: '正常', inv_status_error: '失败', inv_status_never: '未同步',
     inv_detail: '明细', inv_refresh_short: '库存', h_inventory: '库存明细',
+    h_inventory_page: '库存管理',
+    inv_page_empty: '还没有缓存库存，请先为已绑定账号刷新一次。',
     th_item: '物品', th_type: '类型', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
     msg_inv_refresh_ing: '正在刷新账号 #{id} 的库存...',
     msg_inv_refresh_ok: '库存刷新完成：{n} 件，其中可交易 {t} 件。',
@@ -389,7 +476,16 @@ const I18N = {
 };
 
 let LANG = 'en';
-let CURRENT_PAGE = 'accounts';
+let CURRENT_PAGE = 'market';
+let MODULES = []; // [{id, enabled, depends_on, missing_deps, placeholder, label_key, desc_key}]
+
+function enabledModuleIds() {
+  return MODULES.filter(m => m.enabled).map(m => m.id);
+}
+
+function isEnabled(id) {
+  return MODULES.some(m => m.id === id && m.enabled);
+}
 
 function t(key, vars) {
   let s = (I18N[LANG] && I18N[LANG][key]) || (I18N.en[key]) || key;
@@ -398,6 +494,8 @@ function t(key, vars) {
 }
 
 function showPage(page) {
+  // Guard: a disabled module must never be shown by a stale direct click.
+  if (!isEnabled(page)) page = 'market';
   CURRENT_PAGE = page;
   document.querySelectorAll('.page').forEach(el => {
     el.hidden = (el.id !== 'page-' + page);
@@ -407,6 +505,80 @@ function showPage(page) {
   });
   $('page-title').textContent = t('nav_' + page);
   closeCode();
+}
+
+function renderSidebar() {
+  document.querySelectorAll('.nav-item').forEach(b => {
+    const id = b.getAttribute('data-page');
+    b.hidden = !isEnabled(id);
+  });
+}
+
+function depLabel(deps) {
+  if (!deps || !deps.length) return '';
+  const names = deps.map(d => {
+    const def = MODULES.find(m => m.id === d);
+    return def ? t(def.label_key) : d;
+  }).join('、');
+  return t('dep_prefix') + ' ' + names;
+}
+
+function renderMarket() {
+  const list = $('market-list');
+  list.innerHTML = '';
+  for (const m of MODULES) {
+    const row = document.createElement('div');
+    row.className = 'market-card';
+    const placeTag = m.placeholder ? '<span class="tag soon">' + t('nav_pricing') + '</span>' : '';
+    const depText = depLabel(m.depends_on);
+    // Dependencies turn on automatically when this module is enabled, so they are
+    // shown as a plain note rather than a blocker.
+    let action;
+    if (m.id === 'market') {
+      action = '<span class="tag">★</span>';
+    } else if (m.enabled) {
+      action = '<button class="ghost" data-disable="' + m.id + '">' + t('btn_disable') + '</button>';
+    } else {
+      action = '<button data-enable="' + m.id + '">' + t('btn_enable') + '</button>';
+    }
+    row.innerHTML =
+      '<div class="market-info">' +
+        '<div class="market-name">' + t(m.label_key) + placeTag + '</div>' +
+        '<div class="market-desc">' + t(m.desc_key) + '</div>' +
+        (depText ? '<div class="market-deps">' + escapeHtml(depText) + '</div>' : '') +
+      '</div>' +
+      '<div class="market-actions">' + action + '</div>';
+    list.appendChild(row);
+  }
+  list.querySelectorAll('[data-enable]').forEach(b => b.onclick = () => toggleModule(b.getAttribute('data-enable'), 'enable'));
+  list.querySelectorAll('[data-disable]').forEach(b => b.onclick = () => toggleModule(b.getAttribute('data-disable'), 'disable'));
+}
+
+async function loadModules() {
+  MODULES = await api('/api/modules');
+  renderSidebar();
+  renderMarket();
+}
+
+async function toggleModule(id, action) {
+  const msgEl = $('market-msg');
+  try {
+    const res = await api('/api/modules/' + id + '/' + action, { method: 'POST' });
+    await loadModules();
+    if (res.ok) {
+      const n = (res.affected || []).length;
+      const text = action === 'enable'
+        ? (n > 1 ? t('msg_module_on_chain', { n: n }) : t('msg_module_on'))
+        : t('msg_module_off');
+      setMsg(msgEl, text, true);
+      // Stay on a page that is still enabled after a cascade disable.
+      if (!isEnabled(CURRENT_PAGE)) showPage('market');
+    } else {
+      setMsg(msgEl, t('msg_module_blocked', { deps: (res.missing_deps || []).join('、') }), false);
+    }
+  } catch (e) {
+    setMsg(msgEl, t('msg_module_err', { e: e.message }), false);
+  }
 }
 
 function applyLang() {
@@ -421,6 +593,7 @@ function applyLang() {
   document.getElementById('lang-zh').classList.toggle('active', LANG === 'zh');
   $('page-title').textContent = t('nav_' + CURRENT_PAGE);
   loadAccounts();
+  loadInventoryPage();
   loadSalt();
   loadProxy();
 }
@@ -450,6 +623,7 @@ async function api(url, options) {
 }
 
 async function loadAccounts() {
+  if (!isEnabled('accounts')) return;
   try {
     const list = await api('/api/accounts');
     let invList = [];
@@ -496,6 +670,47 @@ async function loadAccounts() {
     tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
+  }
+}
+
+async function loadInventoryPage() {
+  if (!isEnabled('inventory')) return;
+  const tbody = $('inv-tbody');
+  tbody.innerHTML = '';
+  try {
+    const [accounts, invList] = await Promise.all([
+      api('/api/accounts').catch(() => []),
+      api('/api/inventory').catch(() => []),
+    ]);
+    const invMap = new Map(invList.map(x => [x.account_id, x]));
+    $('inv-empty').style.display = accounts.length ? 'none' : 'block';
+    for (const a of accounts) {
+      const inv = invMap.get(a.id);
+      const hasCache = inv && (inv.status === 'ok' || inv.last_refresh_at);
+      const count = hasCache ? String(inv.total_items) : '<span class="pill off">' + t('inv_none') + '</span>';
+      const tradable = hasCache ? String(inv.tradable_items) : '<span class="pill off">' + t('inv_none') + '</span>';
+      const refreshedAt = inv && inv.last_refresh_at ? escapeHtml(inv.last_refresh_at) : '-';
+      let statusCell = '<span class="pill off">' + t('inv_status_never') + '</span>';
+      if (inv && inv.status === 'ok') statusCell = '<span class="pill ok">' + t('inv_status_ok') + '</span>';
+      if (inv && inv.status === 'error') {
+        const title = inv.last_error ? ' title="' + escapeHtml(inv.last_error) + '"' : '';
+        statusCell = '<span class="pill bad"' + title + '>' + t('inv_status_error') + '</span>';
+      }
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapeHtml(a.suser) + '</td>' +
+        '<td>' + count + '</td><td>' + tradable + '</td>' +
+        '<td>' + refreshedAt + '</td><td>' + statusCell + '</td>' +
+        '<td>' +
+          '<button class="ghost" data-invrefresh="' + a.id + '">' + t('inv_refresh_short') + '</button> ' +
+          '<button class="ghost" data-inventory="' + a.id + '">' + t('inv_detail') + '</button>' +
+        '</td>';
+      tbody.appendChild(tr);
+    }
+    tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
+    tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
+  } catch (e) {
+    setMsg($('inventory-page-msg'), e.message, false);
   }
 }
 
@@ -546,31 +761,34 @@ async function showInventory(id) {
 async function doRefreshInventory(id, btn) {
   const original = btn.textContent;
   btn.disabled = true;
-  setMsg($('login-msg'), t('msg_inv_refresh_ing', {id:id}), true);
+  const msgEl = isEnabled('inventory') ? $('inventory-page-msg') : $('login-msg');
+  setMsg(msgEl, t('msg_inv_refresh_ing', {id:id}), true);
   try {
     const res = await api('/api/accounts/' + id + '/inventory/refresh', { method:'POST' });
-    setMsg($('login-msg'), t('msg_inv_refresh_ok', {n:res.total_items, t:res.tradable_items}), true);
+    setMsg(msgEl, t('msg_inv_refresh_ok', {n:res.total_items, t:res.tradable_items}), true);
   } catch (e) {
-    setMsg($('login-msg'), t('msg_inv_refresh_fail', {e:e.message}), false);
+    setMsg(msgEl, t('msg_inv_refresh_fail', {e:e.message}), false);
   } finally {
     btn.disabled = false;
     btn.textContent = original;
     await loadAccounts();
+    await loadInventoryPage();
   }
 }
 
 async function refreshAllInventory() {
   const btn = $('btn-refresh-inventory');
   btn.disabled = true;
-  setMsg($('login-msg'), t('msg_inv_refresh_all_ing'), true);
+  setMsg($('inventory-page-msg'), t('msg_inv_refresh_all_ing'), true);
   try {
     const res = await api('/api/inventory/refresh-all', { method:'POST' });
-    setMsg($('login-msg'), t('msg_inv_refresh_all_ok', {msg:res.message}), true);
+    setMsg($('inventory-page-msg'), t('msg_inv_refresh_all_ok', {msg:res.message}), true);
   } catch (e) {
-    setMsg($('login-msg'), t('msg_inv_refresh_fail', {e:e.message}), false);
+    setMsg($('inventory-page-msg'), t('msg_inv_refresh_fail', {e:e.message}), false);
   } finally {
     btn.disabled = false;
     await loadAccounts();
+    await loadInventoryPage();
   }
 }
 
@@ -677,6 +895,7 @@ async function doAdd() {
 }
 
 async function loadSalt() {
+  if (!isEnabled('settings')) return;
   try {
     const s = await api('/api/salt');
     $('salt-status').textContent = s.source === 'custom'
@@ -729,6 +948,7 @@ function renderProxyStatus() {
 }
 
 async function loadProxy() {
+  if (!isEnabled('settings')) return;
   try {
     PROXY_VIEW = await api('/api/proxy');
     $('in-proxy').value = PROXY_VIEW.proxy || '';
@@ -872,7 +1092,10 @@ $('lang-zh').onclick = () => setLang('zh');
     LANG = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
   }
   applyLang();
-  showPage('accounts');
+  try {
+    await loadModules();
+  } catch (e) { /* sidebar falls back to the market entry */ }
+  showPage(CURRENT_PAGE);
 })();
 </script>
 </body>
