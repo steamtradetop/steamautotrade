@@ -8,6 +8,12 @@ cd "$(dirname "$0")/.."
 echo "== Ensure target =="
 rustup target add x86_64-pc-windows-gnu
 
+# Pin the mingw cross compiler for the C dependencies (ring/sqlite3). Otherwise a
+# host CC=gcc in the environment compiles ELF objects that cannot link the Windows exe.
+export CC_x86_64_pc_windows_gnu="${CC_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-gcc}"
+export CXX_x86_64_pc_windows_gnu="${CXX_x86_64_pc_windows_gnu:-x86_64-w64-mingw32-g++}"
+unset CC CXX || true
+
 echo "== Build release EXE =="
 cargo build --release -p openscan-client --bin Steamtop --target x86_64-pc-windows-gnu
 
