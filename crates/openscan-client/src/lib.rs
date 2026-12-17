@@ -6,6 +6,7 @@
 
 pub mod inventory;
 pub mod modules;
+pub mod pricing;
 pub mod proxy;
 pub mod salt;
 pub mod store;
