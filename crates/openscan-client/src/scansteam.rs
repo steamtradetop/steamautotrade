@@ -162,19 +162,39 @@ fn build_url(appid: i64, hashname: &str) -> String {
     )
 }
 
-/// 拉取单个物品的 Steam 公开盘口。客户端只有一个已配置代理；轮换出口代理时
-/// 重试最多 3 次（网络错误、非 USD 口径、无买价都可重试），与后端 Step3 的换代理重试对齐。
+/// 查询结果附带本次实际使用的代理（与登录共用同一套代理解析），便于排查"有没有走代理"。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LookupOutcome {
+    #[serde(flatten)]
+    pub quote: SteamPriceResult,
+    /// `direct` 或 `proxy://host:port`（不含账号密码）。
+    pub proxy_used: String,
+}
+
+/// 截断响应体片段，避免错误信息把整页 HTML/JSON 带出来。
+fn truncate(body: &str, max: usize) -> String {
+    let trimmed = body.trim();
+    if trimmed.len() <= max {
+        trimmed.to_string()
+    } else {
+        format!("{}…", &trimmed[..max])
+    }
+}
+
+/// 拉取单个物品的 Steam 公开盘口。代理解析与登录共用 `proxy::resolve`；
+/// 重试最多 5 次（网络错误、非 USD 口径、无买价都可重试），对齐后端 Step3 的换代理重试。
 pub async fn lookup(
     store: &LocalAccountStore,
     hashname: &str,
     appid: i64,
-) -> Result<SteamPriceResult, String> {
+) -> Result<LookupOutcome, String> {
     let hash = hashname.trim().to_string();
     if hash.is_empty() {
         return Err("[hashname为空]".to_string());
     }
 
     let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
     let client = build_client(&resolved)?;
     let url = build_url(appid, &hash);
 
@@ -192,18 +212,41 @@ pub async fn lookup(
         match resp {
             Ok(resp) => {
                 let status = resp.status();
-                let body: Value = resp
-                    .json()
-                    .await
-                    .map_err(|e| format!("orderbook response parse failed (status={status}): {e}"))?;
+                let text = resp.text().await.unwrap_or_default();
+                let body: Value = match serde_json::from_str::<Value>(&text) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        last_err = format!(
+                            "orderbook 非 JSON 响应 (HTTP {}, 代理 {}): {}; 片段: {}",
+                            status,
+                            proxy_label,
+                            e,
+                            truncate(&text, 200)
+                        );
+                        continue;
+                    }
+                };
                 match parse_json_response(&body) {
-                    Ok(result) => return Ok(result),
+                    Ok(quote) => {
+                        return Ok(LookupOutcome {
+                            quote,
+                            proxy_used: proxy_label,
+                        });
+                    }
                     Err(diag) => {
-                        last_err = diag;
+                        last_err = format!(
+                            "{} (HTTP {}, 代理 {}); 片段: {}",
+                            diag,
+                            status,
+                            proxy_label,
+                            truncate(&text, 200)
+                        );
                     }
                 }
             }
-            Err(e) => last_err = format!("Steam orderbook request failed: {e}"),
+            Err(e) => {
+                last_err = format!("Steam orderbook 请求失败 (代理 {}): {e}", proxy_label);
+            }
         }
 
         if attempt < 5 {

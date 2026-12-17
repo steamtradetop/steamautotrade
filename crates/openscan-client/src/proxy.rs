@@ -429,6 +429,20 @@ pub async fn resolve_for_login(store: &LocalAccountStore) -> ResolvedProxy {
     resolve(store).await
 }
 
+/// Human-readable proxy label for diagnostics: `direct` or `proxy://host:port`
+/// (credentials stripped). Shared by login and pricing so the active proxy is
+/// visible in both flows.
+pub fn describe(resolved: &ResolvedProxy) -> String {
+    match resolved {
+        ResolvedProxy::Direct => "direct".to_string(),
+        ResolvedProxy::Use(url) => {
+            let host = url.rsplit("://").next().unwrap_or(url);
+            let host = host.rsplit('@').next().unwrap_or(host);
+            format!("proxy://{}", host)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

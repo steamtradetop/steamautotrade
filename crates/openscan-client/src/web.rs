@@ -471,11 +471,13 @@ async fn orderbook_lookup(
 ) -> Response {
     let appid = params.appid.unwrap_or(scansteam::DEFAULT_APPID);
     match scansteam::lookup(&st.store, &params.market_hash_name, appid).await {
-        Ok(quote) => {
+        Ok(outcome) => {
             // Persist the snapshot to the local daily history (trend later). Save failure
             // must not invalidate the successful lookup.
-            let _ = st.store.save_price_history(appid, params.market_hash_name.trim(), &quote);
-            Json(serde_json::to_value(&quote).unwrap_or_default()).into_response()
+            let _ = st
+                .store
+                .save_price_history(appid, params.market_hash_name.trim(), &outcome.quote);
+            Json(serde_json::to_value(&outcome).unwrap_or_default()).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }

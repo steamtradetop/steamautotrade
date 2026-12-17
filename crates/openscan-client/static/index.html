@@ -360,6 +360,7 @@ const I18N = {
     lookup_steam_sell: 'Steam listing', lookup_steam_buy: 'Steam buying',
     lookup_sell_count: 'listed qty', lookup_buy_count: 'buy-order qty',
     lookup_none: 'No valid quote for this item.',
+    lookup_proxy: 'Proxy',
     err_name_empty: 'Enter an item name first',
     h_accounts: 'My accounts', btn_add_open: 'Add account', btn_cancel: 'Cancel', btn_refresh: 'Refresh',
     h_add: 'Add account', lbl_suser: 'Account name (suser)', ph_suser: 'steam account login name',
@@ -448,6 +449,7 @@ const I18N = {
     lookup_steam_sell: 'Steam 在售', lookup_steam_buy: 'Steam 求购',
     lookup_sell_count: '在售数量', lookup_buy_count: '求购数量',
     lookup_none: '该物品暂无有效行情。',
+    lookup_proxy: '代理',
     err_name_empty: '请先填写物品名称',
     h_accounts: '我的账号', btn_add_open: '添加账号', btn_cancel: '取消', btn_refresh: '刷新',
     h_add: '添加账号', lbl_suser: '账号名 (suser)', ph_suser: 'Steam 登录账号名',
@@ -1037,12 +1039,14 @@ function renderOrderbook(q, name) {
   const buy = Number(q.steambuy) || 0;
   const sellCount = Number(q.steamsellnum) || 0;
   const buyCount = Number(q.steambuynum) || 0;
+  const proxyUsed = q.proxy_used || '';
   $('lookup-result').innerHTML =
     '<div>' + escapeHtml(name) + '</div>' +
     '<div>' + t('lookup_steam_sell') + '：' + usd(sell) +
       (sellCount ? ' · ' + t('lookup_sell_count') + ' ' + sellCount : '') + '</div>' +
     '<div>' + t('lookup_steam_buy') + '：' + usd(buy) +
-      (buyCount ? ' · ' + t('lookup_buy_count') + ' ' + buyCount : '') + '</div>';
+      (buyCount ? ' · ' + t('lookup_buy_count') + ' ' + buyCount : '') + '</div>' +
+    (proxyUsed ? '<div class="proxy-status">' + t('lookup_proxy') + '：' + escapeHtml(proxyUsed) + '</div>' : '');
 }
 
 async function orderbookLookup() {
