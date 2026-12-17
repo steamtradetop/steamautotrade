@@ -154,6 +154,7 @@
           <thead>
             <tr>
               <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
+              <th data-i18n="th_platform"></th><th data-i18n="th_state"></th>
               <th data-i18n="th_inventory"></th><th data-i18n="th_tradable"></th>
               <th data-i18n="th_inventory_refreshed"></th><th data-i18n="th_inventory_status"></th>
               <th data-i18n="th_action"></th>
@@ -302,6 +303,9 @@
       <label><span data-i18n="lbl_sda"></span>
         <input id="in-sda" data-ph="ph_sda" autocomplete="off" />
       </label>
+      <label><span data-i18n="lbl_buff"></span>
+        <input id="in-buff" data-ph="ph_buff" autocomplete="off" />
+      </label>
     </div>
     <div class="note" data-i18n="note_add"></div>
     <div id="add-msg" class="msg"></div>
@@ -336,6 +340,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
+let accountCache = [];
 
 const I18N = {
   en: {
@@ -393,6 +398,12 @@ const I18N = {
     proxy_src_system: 'Windows system', proxy_src_local: 'local proxy',
     err_manual_proxy: 'Enter a proxy URL first, or click "Use detected"',
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
+    th_platform: 'Platforms', th_state: 'State',
+    plat_steam: 'Steam', plat_buff: 'BUFF',
+    state_active: 'Current', state_on: 'Enabled', state_off: 'Disabled',
+    btn_buff: 'BUFF cookie', btn_state_on: 'Enable', btn_state_off: 'Disable', btn_activate: 'Set current',
+    lbl_buff: 'BUFF Cookie (optional)', ph_buff: 'Paste the BUFF session cookie; saved locally only, no BUFF request is made.',
+    err_account_exists: 'This account is already bound.', err_account_disabled: 'This account is disabled; enable it first.',
     btn_refresh_inventory: 'Refresh inventory',
     th_inventory: 'Items', th_tradable: 'Tradable', th_inventory_refreshed: 'Inventory updated',
     th_inventory_status: 'Status', note_inventory: 'Inventory is read directly from Steam with your saved Cookie, cached in Steamtop.db. No prices or orders are touched.',
@@ -487,6 +498,12 @@ const I18N = {
     proxy_src_system: 'Windows 系统代理', proxy_src_local: '本地代理',
     err_manual_proxy: '请先填写代理地址，或点击“使用检测到的”',
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
+    th_platform: '平台绑定', th_state: '状态',
+    plat_steam: 'Steam', plat_buff: 'BUFF',
+    state_active: '当前', state_on: '启用', state_off: '禁用',
+    btn_buff: 'BUFF 凭据', btn_state_on: '启用', btn_state_off: '禁用', btn_activate: '设为当前',
+    lbl_buff: 'BUFF Cookie（可选）', ph_buff: '粘贴 BUFF 会话 Cookie；仅本机保存，客户端不会发起任何 BUFF 请求。',
+    err_account_exists: '该账号已绑定，请勿重复添加。', err_account_disabled: '该账号已禁用，请先启用。',
     btn_refresh_inventory: '刷新库存',
     th_inventory: '库存数', th_tradable: '可交易', th_inventory_refreshed: '库存更新于',
     th_inventory_status: '状态', note_inventory: '库存用本地保存的 Cookie 从 Steam 直接读取，并缓存在 Steamtop.db；不涉及估价，也不下单。',
@@ -682,11 +699,17 @@ function setMsg(el, text, ok) {
   el.className = 'msg ' + (ok ? 'ok' : 'bad');
 }
 
+const MSG_MAP = {
+  'account already exists': 'err_account_exists',
+  'account disabled': 'err_account_disabled'
+};
+function locMsg(m) { const k = MSG_MAP[m]; return k ? t(k) : m; }
+
 async function api(url, options) {
   const r = await fetch(url, options);
   let data;
   try { data = await r.json(); } catch (e) { data = { ok:false, message:t('err_bad_resp') }; }
-  if (!r.ok) throw new Error(data.message || ('HTTP ' + r.status));
+  if (!r.ok) throw new Error(locMsg(data.message || ('HTTP ' + r.status)));
   return data;
 }
 
@@ -694,6 +717,7 @@ async function loadAccounts() {
   if (!isEnabled('accounts')) return;
   try {
     const list = await api('/api/accounts');
+    accountCache = list;
     let invList = [];
     try { invList = await api('/api/inventory'); } catch (e) { /* keep account list usable */ }
     const invMap = new Map(invList.map(x => [x.account_id, x]));
@@ -714,10 +738,28 @@ async function loadAccounts() {
         statusCell = '<span class="pill bad"' + title + '>' + t('inv_status_error') + '</span>';
       }
 
+      const enabled = a.state !== 0;
+      const steamPill = a.cookie_len
+        ? '<span class="pill ok">' + t('plat_steam') + '</span>'
+        : '<span class="pill off">' + t('plat_steam') + '</span>';
+      const buffPill = a.has_buff
+        ? '<span class="pill ok">' + t('plat_buff') + '</span>'
+        : '<span class="pill off">' + t('plat_buff') + '</span>';
+      const stateCell = a.is_active
+        ? '<span class="pill ok">' + t('state_active') + '</span>'
+        : (enabled
+            ? '<span class="pill ok">' + t('state_on') + '</span>'
+            : '<span class="pill bad">' + t('state_off') + '</span>');
+      const stateBtn = enabled
+        ? '<button class="ghost" data-state="' + a.id + '">' + t('btn_state_off') + '</button> '
+        : '<button class="ghost" data-state="' + a.id + '">' + t('btn_state_on') + '</button> ';
+
       tr.innerHTML =
         '<td>' + a.id + '</td>' +
         '<td>' + escapeHtml(a.suser) + '</td>' +
         '<td>' + escapeHtml(a.steamid || '-') + '</td>' +
+        '<td>' + steamPill + ' ' + buffPill + '</td>' +
+        '<td>' + stateCell + '</td>' +
         '<td>' + invCount + '</td>' +
         '<td>' + tradableCount + '</td>' +
         '<td>' + refreshedAt + '</td>' +
@@ -727,6 +769,9 @@ async function loadAccounts() {
           '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
           '<button class="ghost" data-invrefresh="' + a.id + '">' + t('inv_refresh_short') + '</button> ' +
           '<button class="ghost" data-inventory="' + a.id + '">' + t('inv_detail') + '</button> ' +
+          '<button class="ghost" data-buff="' + a.id + '">' + t('btn_buff') + '</button> ' +
+          '<button class="ghost" data-activate="' + a.id + '">' + t('btn_activate') + '</button> ' +
+          stateBtn +
           '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
         '</td>';
       tbody.appendChild(tr);
@@ -735,6 +780,9 @@ async function loadAccounts() {
     tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
     tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
     tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
+    tbody.querySelectorAll('[data-buff]').forEach(b => b.onclick = () => doBuffCookie(b.getAttribute('data-buff')));
+    tbody.querySelectorAll('[data-activate]').forEach(b => b.onclick = () => doActivate(b.getAttribute('data-activate')));
+    tbody.querySelectorAll('[data-state]').forEach(b => b.onclick = () => doToggleState(b.getAttribute('data-state')));
     tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
@@ -1081,7 +1129,7 @@ document.addEventListener('click', (e) => {
 });
 
 function openAddModal() {
-  $('in-suser').value = ''; $('in-pwd').value = ''; $('in-sda').value = '';
+  $('in-suser').value = ''; $('in-pwd').value = ''; $('in-sda').value = ''; $('in-buff').value = '';
   setMsg($('add-msg'), '', true);
   $('add-modal').hidden = false;
   $('in-suser').focus();
@@ -1095,11 +1143,12 @@ async function doAdd() {
   const suser = $('in-suser').value.trim();
   const pwd = $('in-pwd').value;
   const sda = $('in-sda').value.trim();
+  const cookiebuff = $('in-buff').value.trim();
   if (!suser) { setMsg($('add-msg'), t('err_suser'), false); return; }
   try {
     const res = await api('/api/accounts', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ suser, pwd, sda })
+      body: JSON.stringify({ suser, pwd, sda, cookiebuff })
     });
     setMsg($('add-msg'), res.message || t('msg_add_ok'), true);
     closeAddModal();
@@ -1280,6 +1329,43 @@ async function doDelete(id) {
   try {
     await api('/api/accounts/' + id, { method: 'DELETE' });
     setMsg($('login-msg'), t('msg_del_ok', {id:id}), true);
+    loadAccounts();
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  }
+}
+
+async function doBuffCookie(id) {
+  const cookie = prompt(t('ph_buff'), '');
+  if (cookie === null) return;
+  try {
+    await api('/api/accounts/' + id + '/buff-cookie', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cookie: cookie.trim() })
+    });
+    loadAccounts();
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  }
+}
+
+async function doActivate(id) {
+  try {
+    await api('/api/accounts/' + id + '/activate', { method: 'POST' });
+    loadAccounts();
+  } catch (e) {
+    setMsg($('login-msg'), e.message, false);
+  }
+}
+
+async function doToggleState(id) {
+  const cur = accountCache.find(a => String(a.id) === String(id));
+  const enabled = !(cur && cur.state !== 0);
+  try {
+    await api('/api/accounts/' + id + '/state', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    });
     loadAccounts();
   } catch (e) {
     setMsg($('login-msg'), e.message, false);
