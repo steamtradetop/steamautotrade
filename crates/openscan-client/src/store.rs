@@ -81,15 +81,21 @@ fn now_str() -> String {
 }
 
 /// One daily Steam price history row (local SQLite; USD cents).
+///
+/// 字段名对齐中心 `steam_item_history`：当天买/卖一价记最高/最低，
+/// 第二/三档价格与各档数量随最新一次扫描刷新。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PriceHistoryRow {
     pub ddate: String,
-    pub steambuy: i64,
-    pub steamsell: i64,
-    pub steambuy_max: i64,
-    pub steambuy_min: i64,
-    pub steamsell_max: i64,
-    pub steamsell_min: i64,
+    pub hashname: String,
+    pub steambuymax: i64,
+    pub steambuymin: i64,
+    pub steamsellmax: i64,
+    pub steamsellmin: i64,
+    pub steambuy2: i64,
+    pub steambuy3: i64,
+    pub steamsell2: i64,
+    pub steamsell3: i64,
     pub onsalenum: i64,
     pub onbuynum: i64,
 }
@@ -100,80 +106,18 @@ impl LocalAccountStore {
         let path = path.into();
         let conn = Connection::open(&path)
             .map_err(|e| format!("failed to open db {}: {}", path.display(), e))?;
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS steam_user_trade (
-                id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                suser      TEXT NOT NULL UNIQUE,
-                steamid    TEXT NOT NULL DEFAULT '',
-                pwd        TEXT NOT NULL DEFAULT '',
-                sda        TEXT NOT NULL DEFAULT '',
-                cookie     TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT ''
-             );
-             CREATE TABLE IF NOT EXISTS app_config (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS inventory_summary (
-                account_id      INTEGER PRIMARY KEY,
-                steamid         TEXT NOT NULL DEFAULT '',
-                appid           INTEGER NOT NULL DEFAULT 730,
-                contextid       INTEGER NOT NULL DEFAULT 2,
-                total_items     INTEGER NOT NULL DEFAULT 0,
-                tradable_items  INTEGER NOT NULL DEFAULT 0,
-                status          TEXT NOT NULL DEFAULT 'never',
-                last_error      TEXT NOT NULL DEFAULT '',
-                last_refresh_at TEXT NOT NULL DEFAULT ''
-             );
-             CREATE TABLE IF NOT EXISTS inventory_item (
-                account_id INTEGER NOT NULL,
-                appid      INTEGER NOT NULL,
-                contextid  INTEGER NOT NULL,
-                assetid    TEXT NOT NULL,
-                classid    TEXT NOT NULL DEFAULT '',
-                instanceid TEXT NOT NULL DEFAULT '',
-                name       TEXT NOT NULL DEFAULT '',
-                market_name TEXT NOT NULL DEFAULT '',
-                item_type  TEXT NOT NULL DEFAULT '',
-                amount     INTEGER NOT NULL DEFAULT 1,
-                tradable   INTEGER NOT NULL DEFAULT 0,
-                marketable INTEGER NOT NULL DEFAULT 0,
-                icon_url   TEXT NOT NULL DEFAULT '',
-                sellprice_fen INTEGER NOT NULL DEFAULT 0,
-                raw_json   TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY (account_id, appid, contextid, assetid)
-             );
-             CREATE INDEX IF NOT EXISTS idx_inventory_item_account
-                ON inventory_item(account_id);
-             CREATE TABLE IF NOT EXISTS steam_price_history (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                ddate         TEXT NOT NULL DEFAULT '',
-                ts            TEXT NOT NULL DEFAULT '',
-                appid         INTEGER NOT NULL DEFAULT 730,
-                hashname      TEXT NOT NULL DEFAULT '',
-                steambuy      INTEGER NOT NULL DEFAULT 0,
-                steamsell     INTEGER NOT NULL DEFAULT 0,
-                steambuy2     INTEGER NOT NULL DEFAULT 0,
-                steambuy3     INTEGER NOT NULL DEFAULT 0,
-                steamsell2    INTEGER NOT NULL DEFAULT 0,
-                steamsell3    INTEGER NOT NULL DEFAULT 0,
-                steambuynum   INTEGER NOT NULL DEFAULT 0,
-                steambuynum2  INTEGER NOT NULL DEFAULT 0,
-                steambuynum3  INTEGER NOT NULL DEFAULT 0,
-                steamsellnum  INTEGER NOT NULL DEFAULT 0,
-                steamsellnum2 INTEGER NOT NULL DEFAULT 0,
-                steamsellnum3 INTEGER NOT NULL DEFAULT 0,
-                onsalenum     INTEGER NOT NULL DEFAULT 0,
-                onbuynum      INTEGER NOT NULL DEFAULT 0,
-                steambuy_max  INTEGER NOT NULL DEFAULT 0,
-                steambuy_min  INTEGER NOT NULL DEFAULT 0,
-                steamsell_max INTEGER NOT NULL DEFAULT 0,
-                steamsell_min INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(hashname, ddate)
-             );"
-        )
-        .map_err(|e| format!("failed to init schema: {}", e))?;
+        // DDL 单一来源：仓库 sqlfile/openscan/ 目录，与中心表结构对齐，便于后续同步。
+        let schema_files = [
+            include_str!("../../../sqlfile/openscan/steam_user_trade.sql"),
+            include_str!("../../../sqlfile/openscan/app_config.sql"),
+            include_str!("../../../sqlfile/openscan/inventory_summary.sql"),
+            include_str!("../../../sqlfile/openscan/inventory_item.sql"),
+            include_str!("../../../sqlfile/openscan/steam_item_history.sql"),
+        ];
+        for ddl in schema_files {
+            conn.execute_batch(ddl)
+                .map_err(|e| format!("failed to init schema: {}", e))?;
+        }
 
         // Migrate older local DBs that predate the price column.
         let has_price_col = conn
@@ -565,9 +509,10 @@ impl LocalAccountStore {
     ///
     /// One row per item per day (`UNIQUE(hashname, ddate)`); the buy/sell first-level
     /// high/low for the day are aggregated from repeated scans. Prices are USD cents.
+    /// 表结构与中心 `steam_item_history` 对齐，便于后续同步。
     pub fn save_price_history(
         &self,
-        appid: i64,
+        gameid: i64,
         hashname: &str,
         r: &SteamPriceResult,
     ) -> Result<(), String> {
@@ -580,8 +525,8 @@ impl LocalAccountStore {
 
         let existing: Option<(i64, i64, i64, i64)> = conn
             .query_row(
-                "SELECT steambuy_max, steambuy_min, steamsell_max, steamsell_min
-                 FROM steam_price_history WHERE hashname = ?1 AND ddate = ?2",
+                "SELECT steambuymax, steambuymin, steamsellmax, steamsellmin
+                 FROM steam_item_history WHERE hashname = ?1 AND ddate = ?2",
                 params![hashname, today],
                 |row| {
                     Ok((
@@ -618,33 +563,37 @@ impl LocalAccountStore {
             None => (r.steambuy, r.steambuy, r.steamsell, r.steamsell),
         };
 
+        let id = format!("{}:{}", today, hashname);
         conn.execute(
-            "INSERT INTO steam_price_history (
-                ddate, ts, appid, hashname,
-                steambuy, steamsell, steambuy2, steambuy3, steamsell2, steamsell3,
+            "INSERT INTO steam_item_history (
+                id, cid, ddate, hashname, gameid, onsalenum, onbuynum,
+                steambuymax, steambuymin, steamsellmax, steamsellmin,
+                steambuy2, steambuy3, steamsell2, steamsell3,
                 steambuynum, steambuynum2, steambuynum3,
                 steamsellnum, steamsellnum2, steamsellnum3,
-                onsalenum, onbuynum,
-                steambuy_max, steambuy_min, steamsell_max, steamsell_min
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)
+                sellmax, sellmin, sellnum, isdown, upby, uptime, idpk,
+                remark, remark2, remark3, remark4, remark5, remark6
+             ) VALUES (?1,'',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,0,0,0,0,'scansteam',?21,0,'','','','','','')
              ON CONFLICT(hashname, ddate) DO UPDATE SET
-                ts = excluded.ts, appid = excluded.appid,
-                steambuy = excluded.steambuy, steamsell = excluded.steamsell,
+                gameid = excluded.gameid,
+                onsalenum = excluded.onsalenum, onbuynum = excluded.onbuynum,
+                steambuymax = excluded.steambuymax, steambuymin = excluded.steambuymin,
+                steamsellmax = excluded.steamsellmax, steamsellmin = excluded.steamsellmin,
                 steambuy2 = excluded.steambuy2, steambuy3 = excluded.steambuy3,
                 steamsell2 = excluded.steamsell2, steamsell3 = excluded.steamsell3,
                 steambuynum = excluded.steambuynum, steambuynum2 = excluded.steambuynum2,
                 steambuynum3 = excluded.steambuynum3,
                 steamsellnum = excluded.steamsellnum, steamsellnum2 = excluded.steamsellnum2,
                 steamsellnum3 = excluded.steamsellnum3,
-                onsalenum = excluded.onsalenum, onbuynum = excluded.onbuynum,
-                steambuy_max = excluded.steambuy_max, steambuy_min = excluded.steambuy_min,
-                steamsell_max = excluded.steamsell_max, steamsell_min = excluded.steamsell_min",
+                uptime = excluded.uptime",
             params![
-                today, ts, appid, hashname,
-                r.steambuy, r.steamsell, r.steambuy2, r.steambuy3, r.steamsell2, r.steamsell3,
+                id, today, hashname, gameid,
+                r.onsalenum, r.onbuynum,
+                bmax, bmin, smax, smin,
+                r.steambuy2, r.steambuy3, r.steamsell2, r.steamsell3,
                 r.steambuynum, r.steambuynum2, r.steambuynum3,
                 r.steamsellnum, r.steamsellnum2, r.steamsellnum3,
-                r.onsalenum, r.onbuynum, bmax, bmin, smax, smin,
+                ts,
             ],
         )
         .map_err(|e| format!("failed to save price history: {}", e))?;
@@ -663,9 +612,9 @@ impl LocalAccountStore {
             .map_err(|e| format!("db lock poisoned: {}", e))?;
         let mut stmt = conn
             .prepare(
-                "SELECT ddate, steambuy, steamsell, steambuy_max, steambuy_min,
-                        steamsell_max, steamsell_min, onsalenum, onbuynum
-                 FROM steam_price_history
+                "SELECT ddate, hashname, steambuymax, steambuymin, steamsellmax, steamsellmin,
+                        steambuy2, steambuy3, steamsell2, steamsell3, onsalenum, onbuynum
+                 FROM steam_item_history
                  WHERE hashname = ?1
                  ORDER BY ddate DESC
                  LIMIT ?2",
@@ -675,14 +624,17 @@ impl LocalAccountStore {
             .query_map(params![hashname, limit], |row| {
                 Ok(PriceHistoryRow {
                     ddate: row.get(0)?,
-                    steambuy: row.get(1)?,
-                    steamsell: row.get(2)?,
-                    steambuy_max: row.get(3)?,
-                    steambuy_min: row.get(4)?,
-                    steamsell_max: row.get(5)?,
-                    steamsell_min: row.get(6)?,
-                    onsalenum: row.get(7)?,
-                    onbuynum: row.get(8)?,
+                    hashname: row.get(1)?,
+                    steambuymax: row.get(2)?,
+                    steambuymin: row.get(3)?,
+                    steamsellmax: row.get(4)?,
+                    steamsellmin: row.get(5)?,
+                    steambuy2: row.get(6)?,
+                    steambuy3: row.get(7)?,
+                    steamsell2: row.get(8)?,
+                    steamsell3: row.get(9)?,
+                    onsalenum: row.get(10)?,
+                    onbuynum: row.get(11)?,
                 })
             })
             .map_err(|e| format!("failed to query price history: {}", e))?;
@@ -930,13 +882,12 @@ mod tests {
         // One row per item per day.
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
-        // Latest snapshot wins for the current level.
-        assert_eq!(row.steambuy, 71);
-        assert_eq!(row.steamsell, 64);
         // Day high/low aggregated across the two scans.
-        assert_eq!(row.steambuy_max, 71);
-        assert_eq!(row.steambuy_min, 66);
-        assert_eq!(row.steamsell_max, 69);
-        assert_eq!(row.steamsell_min, 64);
+        assert_eq!(row.steambuymax, 71);
+        assert_eq!(row.steambuymin, 66);
+        assert_eq!(row.steamsellmax, 69);
+        assert_eq!(row.steamsellmin, 64);
+        assert_eq!(row.onsalenum, 180);
+        assert_eq!(row.onbuynum, 9400);
     }
 }

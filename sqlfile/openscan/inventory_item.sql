@@ -1,0 +1,27 @@
+-- ============================================================
+-- inventory_item - 本地库存饰品明细（只读缓存，按账号存储）
+-- 本地缓存表；价格列 sellprice_fen 为人民币分预留位（0=无价），
+-- Steam 盘口价为美元美分，币种/换算待中心链路确定后回填。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS inventory_item (
+    account_id    INTEGER NOT NULL,
+    appid         INTEGER NOT NULL,
+    contextid     INTEGER NOT NULL,
+    assetid       TEXT NOT NULL,
+    classid       TEXT NOT NULL DEFAULT '',
+    instanceid    TEXT NOT NULL DEFAULT '',
+    name          TEXT NOT NULL DEFAULT '',
+    market_name   TEXT NOT NULL DEFAULT '',
+    item_type     TEXT NOT NULL DEFAULT '',
+    amount        INTEGER NOT NULL DEFAULT 1,
+    tradable      INTEGER NOT NULL DEFAULT 0,
+    marketable    INTEGER NOT NULL DEFAULT 0,
+    icon_url      TEXT NOT NULL DEFAULT '',
+    sellprice_fen INTEGER NOT NULL DEFAULT 0,
+    raw_json      TEXT NOT NULL DEFAULT '',
+    updated_at    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (account_id, appid, contextid, assetid)
+);
+
+CREATE INDEX IF NOT EXISTS idx_inventory_item_account
+    ON inventory_item(account_id);
