@@ -1,7 +1,9 @@
 -- ============================================================
 -- inventory_item - 本地库存饰品明细（只读缓存，按账号存储）
--- 本地缓存表；价格列 sellprice_fen 为人民币分预留位（0=无价），
--- Steam 盘口价为美元美分，币种/换算待中心链路确定后回填。
+-- 本地缓存表；价格口径：
+--   sellprice_fen  人民币分预留位（待中心回传人民币价，0=无价）
+--   steamsell/steambuy  Steam 公开盘口最新卖一/买一价（美元美分），本地批量估价回填
+--   price_at       最近一次本地估价时间
 -- ============================================================
 CREATE TABLE IF NOT EXISTS inventory_item (
     account_id    INTEGER NOT NULL,
@@ -18,6 +20,9 @@ CREATE TABLE IF NOT EXISTS inventory_item (
     marketable    INTEGER NOT NULL DEFAULT 0,
     icon_url      TEXT NOT NULL DEFAULT '',
     sellprice_fen INTEGER NOT NULL DEFAULT 0,
+    steamsell     INTEGER NOT NULL DEFAULT 0,
+    steambuy      INTEGER NOT NULL DEFAULT 0,
+    price_at      TEXT NOT NULL DEFAULT '',
     raw_json      TEXT NOT NULL DEFAULT '',
     updated_at    TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (account_id, appid, contextid, assetid)

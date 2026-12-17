@@ -60,6 +60,11 @@ pub struct InventoryItem {
     /// BUFF lowest listing price in CNY fen (aligned with `steam_item_basic.sellprice`).
     /// 0 means no price yet; the local client does not fetch live prices on its own.
     pub sellprice_fen: i64,
+    /// Steam 最新卖一/买一价（美元美分），本地批量估价回填；0=暂无盘口价。
+    pub steamsell: i64,
+    pub steambuy: i64,
+    /// 最近一次本地估价时间。
+    pub price_at: String,
     /// Kept in the local SQLite only; never serialized to the Web UI.
     #[serde(skip_serializing)]
     pub raw_json: String,
@@ -119,20 +124,28 @@ impl LocalAccountStore {
                 .map_err(|e| format!("failed to init schema: {}", e))?;
         }
 
-        // Migrate older local DBs that predate the price column.
-        let has_price_col = conn
+        // Migrate older local DBs that predate the price columns.
+        let existing_cols: Vec<String> = conn
             .prepare("PRAGMA table_info(inventory_item)")
             .map_err(|e| format!("failed to inspect inventory_item: {}", e))?
             .query_map([], |r| r.get::<_, String>(1))
             .map_err(|e| format!("failed to read inventory_item columns: {}", e))?
             .filter_map(Result::ok)
-            .any(|c| c == "sellprice_fen");
-        if !has_price_col {
-            conn.execute(
-                "ALTER TABLE inventory_item ADD COLUMN sellprice_fen INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .map_err(|e| format!("failed to add sellprice_fen column: {}", e))?;
+            .collect();
+        let price_columns = [
+            ("sellprice_fen", "INTEGER NOT NULL DEFAULT 0"),
+            ("steamsell", "INTEGER NOT NULL DEFAULT 0"),
+            ("steambuy", "INTEGER NOT NULL DEFAULT 0"),
+            ("price_at", "TEXT NOT NULL DEFAULT ''"),
+        ];
+        for (col, decl) in price_columns {
+            if !existing_cols.iter().any(|c| c == col) {
+                conn.execute(
+                    &format!("ALTER TABLE inventory_item ADD COLUMN {} {}", col, decl),
+                    [],
+                )
+                .map_err(|e| format!("failed to add {col} column: {e}"))?;
+            }
         }
 
         Ok(Self {
@@ -397,7 +410,8 @@ impl LocalAccountStore {
         let mut stmt = conn
             .prepare(
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
-                        amount, tradable, marketable, icon_url, sellprice_fen
+                        amount, tradable, marketable, icon_url, sellprice_fen,
+                        steamsell, steambuy, price_at
                  FROM inventory_item
                 WHERE account_id = ?1
                 ORDER BY name, assetid",
@@ -419,6 +433,9 @@ impl LocalAccountStore {
                     marketable: marketable != 0,
                     icon_url: r.get(9)?,
                     sellprice_fen: r.get(10)?,
+                    steamsell: r.get(11)?,
+                    steambuy: r.get(12)?,
+                    price_at: r.get(13)?,
                     raw_json: String::new(),
                 })
             })
@@ -477,8 +494,8 @@ impl LocalAccountStore {
                 "INSERT INTO inventory_item (
                     account_id, appid, contextid, assetid, classid, instanceid,
                     name, market_name, item_type, amount, tradable, marketable,
-                    icon_url, sellprice_fen, raw_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    icon_url, sellprice_fen, steamsell, steambuy, price_at, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     account_id,
                     snapshot.appid,
@@ -494,6 +511,9 @@ impl LocalAccountStore {
                     if item.marketable { 1 } else { 0 },
                     item.icon_url,
                     item.sellprice_fen,
+                    item.steamsell,
+                    item.steambuy,
+                    item.price_at,
                     item.raw_json,
                     refreshed_at,
                 ],
@@ -503,6 +523,30 @@ impl LocalAccountStore {
 
         tx.commit()
             .map_err(|e| format!("failed to commit inventory tx: {}", e))
+    }
+
+    /// 回填单件饰品的 Steam 盘口最新价（美元美分）与估价时间；0 表示暂无有效盘口。
+    pub fn apply_item_price(
+        &self,
+        account_id: i64,
+        appid: i64,
+        assetid: &str,
+        steamsell: i64,
+        steambuy: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let ts = now_str();
+        conn.execute(
+            "UPDATE inventory_item
+                SET steamsell = ?1, steambuy = ?2, price_at = ?3
+              WHERE account_id = ?4 AND appid = ?5 AND assetid = ?6",
+            params![steamsell, steambuy, ts, account_id, appid, assetid],
+        )
+        .map_err(|e| format!("failed to update item price: {}", e))?;
+        Ok(())
     }
 
     /// Persist one Steam orderbook snapshot to the local daily history.
@@ -786,6 +830,9 @@ mod tests {
                     marketable: true,
                     icon_url: "http://example.invalid/icon.jpg".into(),
                     sellprice_fen: 0,
+                    steamsell: 0,
+                    steambuy: 0,
+                    price_at: String::new(),
                     raw_json: "{\"tradable\":1}".into(),
                 },
                 InventoryItem {
@@ -800,6 +847,9 @@ mod tests {
                     marketable: true,
                     icon_url: String::new(),
                     sellprice_fen: 0,
+                    steamsell: 0,
+                    steambuy: 0,
+                    price_at: String::new(),
                     raw_json: "{}".into(),
                 },
             ],

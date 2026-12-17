@@ -135,6 +135,9 @@ fn parse_inventory_json(steamid: String, body: &Value) -> Result<InventorySnapsh
             marketable,
             icon_url: json_string(description.and_then(|d| d.get("icon_url"))),
             sellprice_fen: 0,
+            steamsell: 0,
+            steambuy: 0,
+            price_at: String::new(),
             raw_json: description.map(|d| d.to_string()).unwrap_or_default(),
         });
     }

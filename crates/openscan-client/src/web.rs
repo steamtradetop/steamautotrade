@@ -102,6 +102,7 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         )
         .route("/api/inventory", get(list_inventory))
         .route("/api/inventory/refresh-all", post(refresh_all_inventory))
+        .route("/api/inventory/price-all", post(price_all_inventory))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
@@ -415,6 +416,96 @@ async fn refresh_all_inventory(State(st): State<AppState>) -> Response {
         "ok": true,
         "message": format!("inventory refresh finished: {} ok, {} failed", ok_count, failed_count),
         "results": results,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PriceAllInput {
+    /// 只估价指定账号；为空则估价所有已缓存库存。
+    pub account_id: Option<i64>,
+}
+
+/// 批量估价：逐个扫描缓存饰品的 Steam 公开盘口，回填美元价到本地库。
+/// 顺序执行并在饰品之间节流，避免连打 Steam；价格为美元美分，人民币换算待中心。
+async fn price_all_inventory(
+    State(st): State<AppState>,
+    Json(input): Json<PriceAllInput>,
+) -> Response {
+    let summaries = match st.store.inventory_summaries() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+
+    let mut scanned = 0usize;
+    let mut priced = 0usize;
+    let mut failed = 0usize;
+    let mut total_sell_fen = 0i64;
+    let mut per_account = Vec::new();
+
+    for s in summaries {
+        if let Some(target) = input.account_id {
+            if target != s.account_id {
+                continue;
+            }
+        }
+        let items = match st.store.inventory_items(s.account_id) {
+            Ok(v) => v,
+            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+        };
+        let mut acct_priced = 0usize;
+        let mut acct_failed = 0usize;
+
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+            }
+            let name = item.market_name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            scanned += 1;
+            match scansteam::lookup(&st.store, &name, s.appid).await {
+                Ok(outcome) => {
+                    let q = outcome.quote;
+                    let _ = st.store.apply_item_price(
+                        s.account_id,
+                        s.appid,
+                        &item.assetid,
+                        q.steamsell,
+                        q.steambuy,
+                    );
+                    // Persist the daily snapshot the same way the single lookup does.
+                    let _ = st.store.save_price_history(s.appid, &name, &q);
+                    if q.steamsell > 0 {
+                        priced += 1;
+                        acct_priced += 1;
+                        total_sell_fen += q.steamsell * item.amount;
+                    } else {
+                        failed += 1;
+                        acct_failed += 1;
+                    }
+                }
+                Err(_) => {
+                    failed += 1;
+                    acct_failed += 1;
+                }
+            }
+        }
+        per_account.push(serde_json::json!({
+            "account_id": s.account_id,
+            "priced": acct_priced,
+            "failed": acct_failed,
+        }));
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "scanned": scanned,
+        "priced": priced,
+        "failed": failed,
+        "total_sell_usd_fen": total_sell_fen,
+        "accounts": per_account,
     }))
     .into_response()
 }
