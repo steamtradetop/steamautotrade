@@ -55,6 +55,9 @@ pub struct InventoryItem {
     pub tradable: bool,
     pub marketable: bool,
     pub icon_url: String,
+    /// BUFF lowest listing price in CNY fen (aligned with `steam_item_basic.sellprice`).
+    /// 0 means no price yet; the local client does not fetch live prices on its own.
+    pub sellprice_fen: i64,
     /// Kept in the local SQLite only; never serialized to the Web UI.
     #[serde(skip_serializing)]
     pub raw_json: String,
@@ -120,6 +123,7 @@ impl LocalAccountStore {
                 tradable   INTEGER NOT NULL DEFAULT 0,
                 marketable INTEGER NOT NULL DEFAULT 0,
                 icon_url   TEXT NOT NULL DEFAULT '',
+                sellprice_fen INTEGER NOT NULL DEFAULT 0,
                 raw_json   TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (account_id, appid, contextid, assetid)
@@ -128,6 +132,23 @@ impl LocalAccountStore {
                 ON inventory_item(account_id);",
         )
         .map_err(|e| format!("failed to init schema: {}", e))?;
+
+        // Migrate older local DBs that predate the price column.
+        let has_price_col = conn
+            .prepare("PRAGMA table_info(inventory_item)")
+            .map_err(|e| format!("failed to inspect inventory_item: {}", e))?
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("failed to read inventory_item columns: {}", e))?
+            .filter_map(Result::ok)
+            .any(|c| c == "sellprice_fen");
+        if !has_price_col {
+            conn.execute(
+                "ALTER TABLE inventory_item ADD COLUMN sellprice_fen INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("failed to add sellprice_fen column: {}", e))?;
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -390,7 +411,7 @@ impl LocalAccountStore {
         let mut stmt = conn
             .prepare(
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
-                        amount, tradable, marketable, icon_url
+                        amount, tradable, marketable, icon_url, sellprice_fen
                  FROM inventory_item
                 WHERE account_id = ?1
                 ORDER BY name, assetid",
@@ -411,6 +432,7 @@ impl LocalAccountStore {
                     tradable: tradable != 0,
                     marketable: marketable != 0,
                     icon_url: r.get(9)?,
+                    sellprice_fen: r.get(10)?,
                     raw_json: String::new(),
                 })
             })
@@ -469,8 +491,8 @@ impl LocalAccountStore {
                 "INSERT INTO inventory_item (
                     account_id, appid, contextid, assetid, classid, instanceid,
                     name, market_name, item_type, amount, tradable, marketable,
-                    icon_url, raw_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    icon_url, sellprice_fen, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     account_id,
                     snapshot.appid,
@@ -485,6 +507,7 @@ impl LocalAccountStore {
                     if item.tradable { 1 } else { 0 },
                     if item.marketable { 1 } else { 0 },
                     item.icon_url,
+                    item.sellprice_fen,
                     item.raw_json,
                     refreshed_at,
                 ],
@@ -636,6 +659,7 @@ mod tests {
                     tradable: true,
                     marketable: true,
                     icon_url: "http://example.invalid/icon.jpg".into(),
+                    sellprice_fen: 0,
                     raw_json: "{\"tradable\":1}".into(),
                 },
                 InventoryItem {
@@ -649,6 +673,7 @@ mod tests {
                     tradable: false,
                     marketable: true,
                     icon_url: String::new(),
+                    sellprice_fen: 0,
                     raw_json: "{}".into(),
                 },
             ],
@@ -673,5 +698,29 @@ mod tests {
         store.delete(id).unwrap();
         assert!(store.inventory_summary(id).unwrap().is_none());
         assert!(store.inventory_items(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn inventory_item_price_column_migrates_from_old_db() {
+        let path = std::env::temp_dir().join(format!("openscan_test_{}_old.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // Simulate an older DB whose inventory_item table predates sellprice_fen.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE inventory_item (
+                    account_id INTEGER NOT NULL, appid INTEGER NOT NULL, contextid INTEGER NOT NULL,
+                    assetid TEXT NOT NULL, classid TEXT NOT NULL DEFAULT '', instanceid TEXT NOT NULL DEFAULT '',
+                    name TEXT NOT NULL DEFAULT '', market_name TEXT NOT NULL DEFAULT '', item_type TEXT NOT NULL DEFAULT '',
+                    amount INTEGER NOT NULL DEFAULT 1, tradable INTEGER NOT NULL DEFAULT 0, marketable INTEGER NOT NULL DEFAULT 0,
+                    icon_url TEXT NOT NULL DEFAULT '', raw_json TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY(account_id, appid, contextid, assetid)
+                );",
+            )
+            .unwrap();
+        }
+        let store = LocalAccountStore::open(&path).unwrap();
+        assert!(store.inventory_items(1).unwrap().is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 }

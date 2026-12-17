@@ -196,7 +196,7 @@
         <table style="margin-top:12px">
           <thead>
             <tr>
-              <th data-i18n="th_item"></th><th data-i18n="th_type"></th>
+              <th data-i18n="th_item"></th><th data-i18n="th_price"></th>
               <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
               <th data-i18n="th_marketable"></th>
             </tr>
@@ -307,7 +307,7 @@
     <table style="margin-top:12px">
       <thead>
         <tr>
-          <th data-i18n="th_item"></th><th data-i18n="th_type"></th>
+          <th data-i18n="th_item"></th><th data-i18n="th_price"></th>
           <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
           <th data-i18n="th_marketable"></th>
         </tr>
@@ -381,7 +381,7 @@ const I18N = {
     inv_detail: 'Details', inv_refresh_short: 'Stock', h_inventory: 'Inventory details',
     h_inventory_page: 'Inventory',
     inv_page_empty: 'No inventory cached yet. Refresh once for the bound accounts.',
-    th_item: 'Item', th_type: 'Type', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
+    th_item: 'Item', th_type: 'Type', th_price: 'Price', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
     msg_inv_refresh_ing: 'Refreshing inventory for account #{id}...',
     msg_inv_refresh_ok: 'Inventory refreshed: {n} items, {t} tradable.',
     msg_inv_refresh_fail: 'Inventory refresh failed: {e}',
@@ -462,7 +462,7 @@ const I18N = {
     inv_detail: '明细', inv_refresh_short: '库存', h_inventory: '库存明细',
     h_inventory_page: '库存管理',
     inv_page_empty: '还没有缓存库存，请先为已绑定账号刷新一次。',
-    th_item: '物品', th_type: '类型', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
+    th_item: '物品', th_type: '类型', th_price: '价格', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
     msg_inv_refresh_ing: '正在刷新账号 #{id} 的库存...',
     msg_inv_refresh_ok: '库存刷新完成：{n} 件，其中可交易 {t} 件。',
     msg_inv_refresh_fail: '库存刷新失败：{e}',
@@ -752,6 +752,13 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// Price in CNY fen -> "¥12.34"; 0 / missing shows "-" (no live price yet).
+function formatPrice(fen) {
+  const n = Number(fen) || 0;
+  if (n <= 0) return '-';
+  return '¥' + (n / 100).toFixed(2);
+}
+
 function openInventoryModal() { $('inventory-modal').hidden = false; }
 function closeInventoryModal() { $('inventory-modal').hidden = true; setMsg($('inventory-msg'), '', true); }
 
@@ -781,7 +788,7 @@ async function showInventory(id) {
       const tr = document.createElement('tr');
       tr.innerHTML =
         '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
-        '<td>' + escapeHtml(item.item_type || '-') + '</td>' +
+        '<td>' + formatPrice(item.sellprice_fen) + '</td>' +
         '<td>' + item.amount + '</td>' +
         '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
         '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
@@ -820,7 +827,7 @@ async function showInventoryInline(id) {
       const tr = document.createElement('tr');
       tr.innerHTML =
         '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
-        '<td>' + escapeHtml(item.item_type || '-') + '</td>' +
+        '<td>' + formatPrice(item.sellprice_fen) + '</td>' +
         '<td>' + item.amount + '</td>' +
         '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
         '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
@@ -834,11 +841,14 @@ async function showInventoryInline(id) {
 async function doRefreshInventory(id, btn) {
   const original = btn.textContent;
   btn.disabled = true;
-  const msgEl = isEnabled('inventory') ? $('inventory-page-msg') : $('login-msg');
+  const onInventoryPage = isEnabled('inventory');
+  const msgEl = onInventoryPage ? $('inventory-page-msg') : $('login-msg');
   setMsg(msgEl, t('msg_inv_refresh_ing', {id:id}), true);
+  let ok = false;
   try {
     const res = await api('/api/accounts/' + id + '/inventory/refresh', { method:'POST' });
     setMsg(msgEl, t('msg_inv_refresh_ok', {n:res.total_items, t:res.tradable_items}), true);
+    ok = true;
   } catch (e) {
     setMsg(msgEl, t('msg_inv_refresh_fail', {e:e.message}), false);
   } finally {
@@ -846,6 +856,8 @@ async function doRefreshInventory(id, btn) {
     btn.textContent = original;
     await loadAccounts();
     await loadInventoryPage();
+    // On the Inventory page, a successful refresh opens the item details below.
+    if (ok && onInventoryPage) await showInventoryInline(id);
   }
 }
 
