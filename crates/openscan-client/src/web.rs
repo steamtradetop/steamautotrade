@@ -17,6 +17,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::inventory;
+use crate::modules::{self, ModuleChangeOutcome};
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
 use crate::store::{AccountView, LocalAccountStore};
@@ -89,6 +90,18 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
+        .route(
+            "/api/modules",
+            get(list_modules),
+        )
+        .route(
+            "/api/modules/:id/enable",
+            post(enable_module),
+        )
+        .route(
+            "/api/modules/:id/disable",
+            post(disable_module),
+        )
         .route("/api/update/check", get(check_update))
         .route("/api/update/install", post(install_update))
         .nest_service("/static", ServeDir::new("static"))
@@ -432,6 +445,40 @@ async fn set_lang(State(st): State<AppState>, Json(input): Json<LangInput>) -> R
         Ok(_) => Json(serde_json::json!({ "ok": true, "lang": input.lang })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
+}
+
+/// List every registered module with its enabled flag, dependencies and gaps.
+async fn list_modules(State(st): State<AppState>) -> Response {
+    match modules::list_modules(&st.store) {
+        Ok(list) => Json(list).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Enable one module. Blocked when a dependency is off.
+async fn enable_module(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    match modules::enable_module(&st.store, &id) {
+        Ok(outcome) => module_response(outcome),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// Disable one module; dependents that lose a dependency are disabled too.
+async fn disable_module(State(st): State<AppState>, Path(id): Path<String>) -> Response {
+    match modules::disable_module(&st.store, &id) {
+        Ok(outcome) => module_response(outcome),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+fn module_response(outcome: ModuleChangeOutcome) -> Response {
+    let status = if outcome.ok {
+        StatusCode::OK
+    } else {
+        StatusCode::PRECONDITION_FAILED
+    };
+    (status, Json(serde_json::to_value(&outcome).unwrap_or_else(|_| serde_json::json!({}))))
+        .into_response()
 }
 
 /// Show the saved proxy settings, detected candidates and which one is currently active.
