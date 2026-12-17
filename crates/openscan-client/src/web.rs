@@ -56,6 +56,18 @@ pub struct AddAccountInput {
     pub suser: String,
     pub pwd: String,
     pub sda: String,
+    /// 可选 BUFF Cookie（仅本机保存，不发起 BUFF 请求）。
+    pub cookiebuff: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BuffCookieInput {
+    pub cookie: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StateInput {
+    pub enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +131,9 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/accounts/:id/code", get(account_code))
+        .route("/api/accounts/:id/buff-cookie", post(save_buff_cookie))
+        .route("/api/accounts/:id/state", post(set_account_state))
+        .route("/api/accounts/:id/activate", post(activate_account))
         .route("/api/accounts/:id/inventory", get(account_inventory))
         .route(
             "/api/accounts/:id/inventory/refresh",
@@ -164,6 +179,14 @@ async fn list_accounts(State(st): State<AppState>) -> Result<Json<Vec<AccountVie
 
 async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInput>) -> Response {
     let sda_input = input.sda.trim();
+    let buff_cookie = input.cookiebuff.unwrap_or_default().trim().to_string();
+
+    // 重复绑定校验：同一登录名不允许重复添加。
+    match st.store.exists_suser(&input.suser) {
+        Ok(true) => return (StatusCode::CONFLICT, msg(false, "account already exists")).into_response(),
+        Ok(false) => {}
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
 
     // Two accepted forms for the SDA field:
     //   1. Plaintext JSON (e.g. maFile contents with "shared_secret") -> encrypt locally.
@@ -174,7 +197,7 @@ async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInp
 
     if !is_plain_json {
         // Already ciphertext (or empty): store verbatim, no encryption.
-        return match st.store.add(&input.suser, &input.pwd, sda_input) {
+        return match st.store.add(&input.suser, &input.pwd, sda_input, &buff_cookie) {
             Ok(_) => msg(
                 true,
                 "account added (SDA stored as-is; set a matching salt if it was encrypted elsewhere)",
@@ -187,7 +210,7 @@ async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInp
     // Plaintext JSON: insert first so first_suser reflects the real account, then pin the
     // salt (derived from that first account), then encrypt with the SAME salt used later
     // at login / code time. This guarantees encrypt and decrypt always agree.
-    let id = match st.store.add(&input.suser, &input.pwd, "") {
+    let id = match st.store.add(&input.suser, &input.pwd, "", &buff_cookie) {
         Ok(id) => id,
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     };
@@ -211,6 +234,38 @@ async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInp
     }
 }
 
+/// Save / replace the BUFF Cookie for an existing account (local only; no BUFF request).
+async fn save_buff_cookie(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<BuffCookieInput>,
+) -> Response {
+    match st.store.update_buff_cookie(id, input.cookie.trim()) {
+        Ok(_) => msg(true, "BUFF cookie saved locally").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// Enable / disable an account.
+async fn set_account_state(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<StateInput>,
+) -> Response {
+    match st.store.set_state(id, input.enabled) {
+        Ok(_) => msg(true, "account state updated").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// Mark one account as the local active account.
+async fn activate_account(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match st.store.set_active(id) {
+        Ok(_) => msg(true, "active account set").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
 async fn delete_account(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     match st.store.delete(id) {
         Ok(_) => msg(true, "account deleted").into_response(),
@@ -224,6 +279,12 @@ async fn login_account(State(st): State<AppState>, Path(id): Path<i64>) -> Respo
         Ok(s) => s,
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     };
+    // 禁用账号不允许发起登录。
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
 
     // Resolve the local salt (user-set or derived); it is passed into the algorithm,
     // never hardcoded in the open-source login crate.
@@ -367,6 +428,11 @@ async fn account_inventory(State(st): State<AppState>, Path(id): Path<i64>) -> R
 
 /// Refresh one account's CS2 inventory from Steam and cache it locally.
 async fn refresh_inventory(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
     let cred = match st.store.credential_by_id(id) {
         Ok(c) => c,
         Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),

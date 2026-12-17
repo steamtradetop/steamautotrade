@@ -26,6 +26,14 @@ pub struct AccountView {
     pub has_pwd: bool,
     pub has_sda: bool,
     pub cookie_len: usize,
+    /// BUFF Cookie 长度（仅本机保存；不回显明文）。
+    pub cookiebuff_len: usize,
+    /// 是否绑定了 BUFF Cookie。
+    pub has_buff: bool,
+    /// 1=启用, 0=禁用。
+    pub state: i64,
+    /// 本地当前选中账号。
+    pub is_active: bool,
     pub updated_at: String,
 }
 
@@ -148,6 +156,30 @@ impl LocalAccountStore {
             }
         }
 
+        // Migrate older account rows that predate the BUFF cookie / state / active columns.
+        let account_cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(steam_user_trade)")
+            .map_err(|e| format!("failed to inspect steam_user_trade: {}", e))?
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("failed to read steam_user_trade columns: {}", e))?
+            .filter_map(Result::ok)
+            .collect();
+        let account_columns = [
+            ("cookiebuff", "TEXT NOT NULL DEFAULT ''"),
+            ("state", "INTEGER NOT NULL DEFAULT 1"),
+            ("kind", "TEXT NOT NULL DEFAULT ''"),
+            ("is_active", "INTEGER NOT NULL DEFAULT 0"),
+        ];
+        for (col, decl) in account_columns {
+            if !account_cols.iter().any(|c| c == col) {
+                conn.execute(
+                    &format!("ALTER TABLE steam_user_trade ADD COLUMN {} {}", col, decl),
+                    [],
+                )
+                .map_err(|e| format!("failed to add {col} column: {e}"))?;
+            }
+        }
+
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -217,13 +249,19 @@ impl LocalAccountStore {
             .lock()
             .map_err(|e| format!("db lock poisoned: {}", e))?;
         let mut stmt = conn
-            .prepare("SELECT id, suser, steamid, pwd, sda, cookie, updated_at FROM steam_user_trade ORDER BY id")
+            .prepare(
+                "SELECT id, suser, steamid, pwd, sda, cookie, cookiebuff, state, is_active, updated_at
+                 FROM steam_user_trade ORDER BY id",
+            )
             .map_err(|e| format!("failed to prepare list query: {}", e))?;
         let rows = stmt
             .query_map([], |r| {
                 let pwd: String = r.get(3)?;
                 let sda: String = r.get(4)?;
                 let cookie: String = r.get(5)?;
+                let cookiebuff: String = r.get(6)?;
+                let state: i64 = r.get(7)?;
+                let is_active: i64 = r.get(8)?;
                 Ok(AccountView {
                     id: r.get(0)?,
                     suser: r.get(1)?,
@@ -231,7 +269,11 @@ impl LocalAccountStore {
                     has_pwd: !pwd.is_empty(),
                     has_sda: !sda.is_empty(),
                     cookie_len: cookie.len(),
-                    updated_at: r.get(6)?,
+                    cookiebuff_len: cookiebuff.len(),
+                    has_buff: !cookiebuff.is_empty(),
+                    state,
+                    is_active: is_active != 0,
+                    updated_at: r.get(9)?,
                 })
             })
             .map_err(|e| format!("failed to query accounts: {}", e))?;
@@ -242,9 +284,33 @@ impl LocalAccountStore {
         Ok(out)
     }
 
+    /// Whether an account with the same login name already exists (重复绑定校验).
+    pub fn exists_suser(&self, suser: &str) -> Result<bool, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM steam_user_trade WHERE suser = ?1",
+                params![suser.trim()],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("failed to check duplicate account: {}", e))?;
+        Ok(count > 0)
+    }
+
     /// Insert a new account. Returns the new row id.
-    pub fn add(&self, suser: &str, pwd: &str, sda: &str) -> Result<i64, String> {
-        if suser.trim().is_empty() {
+    /// `cookiebuff` 为可选 BUFF Cookie（仅本机保存，不发起 BUFF 请求）。
+    pub fn add(
+        &self,
+        suser: &str,
+        pwd: &str,
+        sda: &str,
+        cookiebuff: &str,
+    ) -> Result<i64, String> {
+        let name = suser.trim().to_string();
+        if name.is_empty() {
             return Err("suser must not be empty".into());
         }
         let conn = self
@@ -252,11 +318,88 @@ impl LocalAccountStore {
             .lock()
             .map_err(|e| format!("db lock poisoned: {}", e))?;
         conn.execute(
-            "INSERT INTO steam_user_trade (suser, pwd, sda, updated_at) VALUES (?1, ?2, ?3, ?4)",
-            params![suser.trim(), pwd, sda, now_str()],
+            "INSERT INTO steam_user_trade (suser, pwd, sda, cookiebuff, state, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![name, pwd, sda, cookiebuff, now_str()],
         )
         .map_err(|e| format!("failed to add account (duplicate suser?): {}", e))?;
-        Ok(conn.last_insert_rowid())
+        let id = conn.last_insert_rowid();
+        // 第一个账号默认成为当前账号；已有当前账号时不抢占。
+        let active_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM steam_user_trade WHERE is_active = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if active_count == 0 {
+            conn.execute(
+                "UPDATE steam_user_trade SET is_active = 1 WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| format!("failed to set active account: {}", e))?;
+        }
+        Ok(id)
+    }
+
+    /// Save / replace the BUFF Cookie for an account (local only; no BUFF request).
+    pub fn update_buff_cookie(&self, id: i64, cookiebuff: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let changed = conn
+            .execute(
+                "UPDATE steam_user_trade SET cookiebuff = ?1, updated_at = ?2 WHERE id = ?3",
+                params![cookiebuff, now_str(), id],
+            )
+            .map_err(|e| format!("failed to save BUFF cookie: {}", e))?;
+        if changed == 0 {
+            return Err(format!("account id {} not found", id));
+        }
+        Ok(())
+    }
+
+    /// Enable / disable an account (state 1=启用, 0=禁用).
+    pub fn set_state(&self, id: i64, enabled: bool) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let state = if enabled { 1 } else { 0 };
+        let changed = conn
+            .execute(
+                "UPDATE steam_user_trade SET state = ?1, updated_at = ?2 WHERE id = ?3",
+                params![state, now_str(), id],
+            )
+            .map_err(|e| format!("failed to update account state: {}", e))?;
+        if changed == 0 {
+            return Err(format!("account id {} not found", id));
+        }
+        Ok(())
+    }
+
+    /// Mark one account as the local active account; clear the flag on all others.
+    pub fn set_active(&self, id: i64) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute(
+            "UPDATE steam_user_trade SET is_active = 0",
+            [],
+        )
+        .map_err(|e| format!("failed to clear active account: {}", e))?;
+        let changed = conn
+            .execute(
+                "UPDATE steam_user_trade SET is_active = 1, updated_at = ?1 WHERE id = ?2",
+                params![now_str(), id],
+            )
+            .map_err(|e| format!("failed to set active account: {}", e))?;
+        if changed == 0 {
+            return Err(format!("account id {} not found", id));
+        }
+        Ok(())
     }
 
     /// Update the stored SDA ciphertext for an account. Used right after insertion to
@@ -298,6 +441,22 @@ impl LocalAccountStore {
         )
         .map_err(|e| format!("failed to delete cached inventory summary: {}", e))?;
         Ok(())
+    }
+
+    /// 账号是否启用（state=1）；禁用账号不允许登录/刷新库存。
+    pub fn is_enabled(&self, id: i64) -> Result<bool, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let state: i64 = conn
+            .query_row(
+                "SELECT state FROM steam_user_trade WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("account id {} not found: {}", id, e))?;
+        Ok(state != 0)
     }
 
     /// Resolve a row id to its account name (for id-based login).
@@ -779,7 +938,7 @@ mod tests {
     #[test]
     fn add_list_delete_roundtrip() {
         let store = mem_store("add_list_delete");
-        let id = store.add("tester", "pwd123", "sdaBase64").unwrap();
+        let id = store.add("tester", "pwd123", "sdaBase64", "").unwrap();
         let list = store.list().unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].suser, "tester");
@@ -794,7 +953,7 @@ mod tests {
     #[tokio::test]
     async fn load_and_save_cookie() {
         let store = mem_store("load_save_cookie");
-        let id = store.add("loader", "p", "s").unwrap();
+        let id = store.add("loader", "p", "s", "").unwrap();
         let cred = store.load("loader").await.unwrap();
         assert_eq!(cred.row_id, id.to_string());
         assert_eq!(cred.password, "p");
@@ -810,7 +969,7 @@ mod tests {
     #[test]
     fn inventory_snapshot_roundtrip_and_cleanup() {
         let store = mem_store("inventory_roundtrip");
-        let id = store.add("inv_user", "p", "s").unwrap();
+        let id = store.add("inv_user", "p", "s", "").unwrap();
         let snapshot = InventorySnapshot {
             steamid: "76561199".into(),
             appid: 730,

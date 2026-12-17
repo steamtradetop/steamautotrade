@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn view_has_no_side_effect_then_login_pins() {
         let store = tmp_store("view_no_pin");
-        store.add("alice", "p", "s").unwrap();
+        store.add("alice", "p", "s", "").unwrap();
         // Viewing does not persist anything.
         let (a, src_a) = resolve_salt(&store).unwrap();
         assert_eq!(src_a, SaltSource::Derived);
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn custom_salt_overrides_derived() {
         let store = tmp_store("custom_override");
-        store.add("alice", "p", "s").unwrap();
+        store.add("alice", "p", "s", "").unwrap();
         set_custom_salt(&store, "my-private-salt").unwrap();
         let (salt, src) = resolve_salt(&store).unwrap();
         assert_eq!(salt, "my-private-salt");
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn clearing_salt_returns_to_derived() {
         let store = tmp_store("clear_derived");
-        store.add("alice", "p", "s").unwrap();
+        store.add("alice", "p", "s", "").unwrap();
         set_custom_salt(&store, "my-private-salt").unwrap();
         set_custom_salt(&store, "").unwrap();
         let (salt, src) = resolve_salt(&store).unwrap();
