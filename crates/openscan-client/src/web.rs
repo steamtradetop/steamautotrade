@@ -2,6 +2,7 @@
 //! Binds to 127.0.0.1 only: account data and cookies stay on the user's machine.
 //! Exposes account CRUD and a login trigger that calls the shared `steam-login` algorithm.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use steam_login::{
 };
 use tower_http::services::ServeDir;
 
+use crate::buff_login::{BuffLoginManager, LoginStatus};
 use crate::inventory;
 use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
@@ -49,6 +51,8 @@ pub struct PriceProgress {
 pub struct AppState {
     pub store: Arc<LocalAccountStore>,
     pub price_progress: Arc<Mutex<PriceProgress>>,
+    pub buff_login: Arc<BuffLoginManager>,
+    pub exe_dir: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,10 +124,16 @@ fn msg(ok: bool, message: impl Into<String>) -> Json<ApiMsg> {
     })
 }
 
-pub fn router(store: Arc<LocalAccountStore>) -> Router {
+pub fn router(
+    store: Arc<LocalAccountStore>,
+    exe_dir: PathBuf,
+    buff_login: Arc<BuffLoginManager>,
+) -> Router {
     let state = AppState {
         store,
         price_progress: Arc::new(Mutex::new(PriceProgress::default())),
+        buff_login,
+        exe_dir,
     };
     Router::new()
         .route("/", get(index))
@@ -132,6 +142,9 @@ pub fn router(store: Arc<LocalAccountStore>) -> Router {
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/accounts/:id/code", get(account_code))
         .route("/api/accounts/:id/buff-cookie", post(save_buff_cookie))
+        .route("/api/accounts/:id/buff-login/start", post(buff_login_start))
+        .route("/api/accounts/:id/buff-login/status", get(buff_login_status))
+        .route("/api/accounts/:id/buff-login/close", post(buff_login_close))
         .route("/api/accounts/:id/state", post(set_account_state))
         .route("/api/accounts/:id/activate", post(activate_account))
         .route("/api/accounts/:id/inventory", get(account_inventory))
@@ -262,6 +275,33 @@ async fn set_account_state(
 async fn activate_account(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     match st.store.set_active(id) {
         Ok(_) => msg(true, "active account set").into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// 弹出隔离浏览器窗口打开 BUFF 登录页。
+async fn buff_login_start(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    if st.store.suser_by_id(id).is_err() {
+        return (StatusCode::BAD_REQUEST, msg(false, "account id not found")).into_response();
+    }
+    match st.buff_login.start(&st.store, id, &st.exe_dir).await {
+        Ok(status) => Json::<LoginStatus>(status).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// 轮询登录状态；取到 Cookie 自动回填本机。
+async fn buff_login_status(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match st.buff_login.status(&st.store, id).await {
+        Ok(status) => Json::<LoginStatus>(status).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+}
+
+/// 关闭登录浏览器窗口并清理临时配置目录。
+async fn buff_login_close(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match st.buff_login.close(id) {
+        Ok(_) => msg(true, "buff login window closed").into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     }
 }

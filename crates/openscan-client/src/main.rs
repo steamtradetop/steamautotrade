@@ -203,7 +203,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let app = router(store);
+    let buff_login = Arc::new(openscan_client::buff_login::BuffLoginManager::new());
+    let app = router(store, exe_dir.clone(), buff_login.clone());
     let (listener, port) = bind_local(preferred_port).await?;
 
     let url = format!("http://127.0.0.1:{}/", port);
@@ -215,5 +216,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     open_browser(&url);
 
     axum::serve(listener, app).await?;
+
+    // 退出时关闭仍在运行的登录浏览器实例，避免残留孤儿进程。
+    buff_login.shutdown();
     Ok(())
 }
