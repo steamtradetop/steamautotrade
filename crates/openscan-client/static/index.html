@@ -16,6 +16,7 @@
               border:none; border-radius:6px; padding:10px 12px; margin-bottom:4px; font-size:13px; font-weight:500; }
   .nav-item:hover { background:var(--card); color:var(--fg); }
   .nav-item.active { background:rgba(88,166,255,.15); color:var(--acc); font-weight:600; }
+  .nav-item[hidden] { display:none; }
   .side-foot { margin-top:auto; padding:12px 10px 0; border-top:1px solid var(--line); color:var(--mut); font-size:11px; }
   .main { flex:1; min-width:0; max-width:1100px; padding:24px 28px 60px; }
   .top { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin-bottom:18px; }
@@ -325,6 +326,7 @@ const I18N = {
     dep_prefix: 'Depends on:',
     dep_missing: 'off',
     btn_enable: 'Enable', btn_disable: 'Disable',
+    tag_placeholder: 'Placeholder',
     msg_module_on: 'Module enabled.', msg_module_on_chain: 'Enabled together with {n} related modules.', msg_module_off: 'Module disabled.',
     msg_module_blocked: 'Cannot enable: {deps}', msg_module_err: 'Request failed: {e}',
     h_pricing: 'Pricing &amp; price check',
@@ -407,6 +409,7 @@ const I18N = {
     dep_prefix: '依赖：',
     dep_missing: '未开启',
     btn_enable: '开启', btn_disable: '关闭',
+    tag_placeholder: '占位',
     msg_module_on: '模块已开启。', msg_module_on_chain: '已连同 {n} 个相关模块一起开启。', msg_module_off: '模块已关闭。',
     msg_module_blocked: '无法开启：{deps}', msg_module_err: '操作失败：{e}',
     h_pricing: '行情查价',
@@ -529,7 +532,7 @@ function renderMarket() {
   for (const m of MODULES) {
     const row = document.createElement('div');
     row.className = 'market-card';
-    const placeTag = m.placeholder ? '<span class="tag soon">' + t('nav_pricing') + '</span>' : '';
+    const placeTag = m.placeholder ? '<span class="tag soon">' + t('tag_placeholder') + '</span>' : '';
     const depText = depLabel(m.depends_on);
     // Dependencies turn on automatically when this module is enabled, so they are
     // shown as a plain note rather than a blocker.
