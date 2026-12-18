@@ -19,6 +19,7 @@ use tower_http::services::ServeDir;
 
 use crate::buff_login::{BuffLoginManager, LoginStatus};
 use crate::buffscan;
+use crate::center::{self, CenterReport};
 use crate::dict;
 use crate::inventory;
 use crate::scansteam;
@@ -96,6 +97,12 @@ pub struct ProxyInput {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CenterInput {
+    /// 中心 API 基地址；空串表示禁用中心、纯本地扫描。
+    pub base: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct OrderbookQuery {
     #[serde(rename = "marketHashName")]
     pub market_hash_name: String,
@@ -166,6 +173,7 @@ pub fn router(
         .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
+        .route("/api/center", get(get_center).post(set_center))
         .route("/api/lang", get(get_lang).post(set_lang))
         .route("/api/pricing/orderbook", get(orderbook_lookup))
         .route("/api/pricing/buff", get(buff_lookup))
@@ -633,6 +641,7 @@ async fn price_all_inventory(
     let mut total_sell_fen = 0i64;
     let mut per_account = Vec::new();
     let mut item_reports = Vec::new();
+    let mut center_reports: Vec<CenterReport> = Vec::new();
     let mut acct_counters: Vec<(i64, usize, usize)> = Vec::new();
 
     for (account_id, appid, item) in work {
@@ -717,6 +726,20 @@ async fn price_all_inventory(
             "error": steam_err,
         }));
 
+        // 收集有效公开行情（至少一侧有价），循环结束后批量上报中心；纯 0 不上传。
+        if steamsell > 0 || steambuy > 0 || buffsell > 0 || buffbuy > 0 {
+            center_reports.push(CenterReport {
+                hashname: name,
+                gameid: appid,
+                steamsell,
+                steambuy,
+                sellprice_fen: buffsell,
+                buffbuy_fen: buffbuy,
+                buff_sell_num: buffsellnum,
+                buff_buy_num: buffbuynum,
+            });
+        }
+
         if let Some(slot) = acct_counters.iter_mut().find(|(id, _, _)| *id == account_id) {
             slot.1 += acct_priced;
             slot.2 += acct_failed;
@@ -752,6 +775,9 @@ async fn price_all_inventory(
         prog.total_sell_usd_fen = total_sell_fen;
     }
 
+    // 批量估价结束后，把有效公开行情上报中心（失败不阻塞本地结果，仅记录汇总）。
+    let center_outcome = center::upload(&st.store, &center_reports).await;
+
     Json(serde_json::json!({
         "ok": true,
         "scanned": scanned,
@@ -761,6 +787,7 @@ async fn price_all_inventory(
         "total_sell_usd_fen": total_sell_fen,
         "accounts": per_account,
         "items": item_reports,
+        "center_upload": center_outcome,
     }))
     .into_response()
 }
@@ -976,6 +1003,52 @@ async fn set_proxy(State(st): State<AppState>, Json(input): Json<ProxyInput>) ->
     body["ok"] = serde_json::json!(true);
     body["message"] = serde_json::json!(message);
     Json(body).into_response()
+}
+
+/// 读取中心行情后端配置：是否启用、当前生效地址、本地是否显式保存过。
+async fn get_center(State(st): State<AppState>) -> Response {
+    let saved = st.store.get_config(center::CENTER_BASE_KEY).ok().flatten();
+    let enabled = center::center_enabled(&st.store);
+    let base = center::center_base(&st.store).unwrap_or_default();
+    Json(serde_json::json!({
+        "ok": true,
+        "enabled": enabled,
+        "configured": saved.is_some(),
+        "base": base,
+        "saved": saved.unwrap_or_default(),
+    }))
+    .into_response()
+}
+
+/// 保存（或清空）中心行情后端地址。只存本机配置，不携带任何账号凭据。
+async fn set_center(State(st): State<AppState>, Json(input): Json<CenterInput>) -> Response {
+    let raw = input.base.trim().to_string();
+    if raw.is_empty() {
+        if let Err(e) = st.store.remove_config(center::CENTER_BASE_KEY) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+        }
+        return Json(serde_json::json!({
+            "ok": true,
+            "message": "center disabled: local-only scan"
+        }))
+        .into_response();
+    }
+    let lower = raw.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return (
+            StatusCode::BAD_REQUEST,
+            msg(false, "center base must start with http:// or https://"),
+        )
+            .into_response();
+    }
+    if let Err(e) = st.store.set_config(center::CENTER_BASE_KEY, raw.trim_end_matches('/')) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "message": "center base saved locally"
+    }))
+    .into_response()
 }
 
 /// Compare the running EXE with the published GitHub release asset digest.

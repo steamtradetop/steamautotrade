@@ -6,6 +6,7 @@
 
 pub mod buff_login;
 pub mod buffscan;
+pub mod center;
 pub mod dict;
 pub mod inventory;
 pub mod scansteam;
