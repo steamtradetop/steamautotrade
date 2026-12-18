@@ -240,7 +240,8 @@ const LOCAL_PORTS: &[(u16, &str, &str)] = &[
     (1081, "socks5", "http"),
     (10808, "http", "socks5"),  // V2RayN HTTP
     (10809, "socks5", "http"),  // V2RayN SOCKS
-    (8080, "http", "socks5"),
+    // 8080 故意不在探测列表：它是普通 Web 后台 / 开发服务器最常用的端口（caddy、nginx、
+    // Tomcat 等），并非典型代理端口；探测会把返回的 HTTP 响应误判成 HTTP 代理。
     (8888, "http", "socks5"),
     (8118, "http", "socks5"),   // Privoxy
     (3128, "http", "socks5"),   // Squid
@@ -474,5 +475,12 @@ mod tests {
             Some(("socks5".into(), "proxy.example.com".into(), 1080))
         );
         assert_eq!(proxy_target("ftp://127.0.0.1:21"), None);
+    }
+
+    #[test]
+    fn web_port_8080_not_a_probe_target() {
+        // 8080 是常见普通 Web 后台 / 开发服务器端口，不属于代理端口，
+        // 探测会把它返回的 HTTP 响应误判成 HTTP 代理，故排除。
+        assert!(!LOCAL_PORTS.iter().any(|(port, _, _)| *port == 8080));
     }
 }
