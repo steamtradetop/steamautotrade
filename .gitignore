@@ -6,6 +6,8 @@ Cargo.lock
 *.db
 *.sqlite*
 node_modules/
+__pycache__/
+*.pyc
 wrangler.toml.local
 # 字典快照产物（由 build_dict.py 生成，不进开源仓）
 cf-worker/dict-snapshot/base_raw.json
