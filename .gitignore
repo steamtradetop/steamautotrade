@@ -14,3 +14,6 @@ cf-worker/dict-snapshot/base_raw.json
 cf-worker/dict-snapshot/base_raw.json.gz
 cf-worker/dict-snapshot/items.json.gz
 cf-worker/dict-snapshot/manifest.json
+# 价格快照产物（由 build_price.py 生成，不进开源仓）
+cf-worker/price-snapshot/prices.json.gz
+cf-worker/price-snapshot/manifest.json
