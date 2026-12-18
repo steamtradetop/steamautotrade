@@ -18,6 +18,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::buff_login::{BuffLoginManager, LoginStatus};
+use crate::buffscan;
 use crate::dict;
 use crate::inventory;
 use crate::scansteam;
@@ -167,6 +168,7 @@ pub fn router(
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/lang", get(get_lang).post(set_lang))
         .route("/api/pricing/orderbook", get(orderbook_lookup))
+        .route("/api/pricing/buff", get(buff_lookup))
         .route("/api/pricing/history", get(pricing_history))
         .route("/api/dict/status", get(dict_status))
         .route("/api/dict/sync", post(dict_sync))
@@ -809,6 +811,19 @@ async fn orderbook_lookup(
                 .save_price_history(appid, params.market_hash_name.trim(), &outcome.quote);
             Json(serde_json::to_value(&outcome).unwrap_or_default()).into_response()
         }
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// Look up one item's BUFF public quote by name (anonymous, no Cookie; CNY fen).
+/// The BUFF id comes from the local dictionary; the cookie-based search endpoint is not used.
+async fn buff_lookup(
+    State(st): State<AppState>,
+    Query(params): Query<OrderbookQuery>,
+) -> Response {
+    let appid = params.appid.unwrap_or(scansteam::DEFAULT_APPID);
+    match buffscan::lookup_by_name(&st.store, &params.market_hash_name, appid).await {
+        Ok(quote) => Json(quote).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }
