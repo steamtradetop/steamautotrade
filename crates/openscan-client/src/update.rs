@@ -4,6 +4,9 @@
 //! published under a new tag, and the client compares that tag with its own compiled
 //! version (`CARGO_PKG_VERSION`).
 //!
+//! Snapshot releases (`dict`, `price`) are prerelease tags that are not client builds;
+//! if `/releases/latest` ever resolves to one, it is ignored instead of failing the check.
+//!
 //! No GitHub API is used (unauthenticated API is rate-limited): the client follows the
 //! `/releases/latest` redirect to read the tag, then downloads `Steamtop.exe.sha256`
 //! from the same release to verify the EXE before replacing the running file.
@@ -129,13 +132,19 @@ pub fn current_exe() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("cannot locate Steamtop.exe: {}", e))
 }
 
-/// Parse `v0.1.2` / `0.1.2` into comparable numbers.
+/// 解析 `v0.1.2` / `0.1.2`  into comparable numbers.
 fn version_parts(v: &str) -> Vec<u64> {
     v.trim()
         .trim_start_matches(|c| c == 'v' || c == 'V')
         .split('.')
         .map(|p| p.parse::<u64>().unwrap_or(0))
         .collect()
+}
+
+/// 版本发布 tag（`v0.1.19` / `0.1.19`）；快照类 tag（`dict`、`price`）不是客户端版本。
+fn is_version_tag(tag: &str) -> bool {
+    let t = tag.trim().trim_start_matches(|c| c == 'v' || c == 'V');
+    t.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
 }
 
 /// True when `remote` is newer than `local`.
@@ -173,8 +182,8 @@ async fn remote_release(client: &reqwest::Client) -> Result<(String, String, Str
         .ok_or_else(|| format!("unexpected latest-release URL: {}", final_url))?
         .trim_end_matches('/')
         .to_string();
-    if tag.is_empty() || !tag.starts_with('v') {
-        return Err(format!("unexpected release tag: {}", tag));
+    if tag.is_empty() {
+        return Err(format!("unexpected latest-release tag from URL: {}", final_url));
     }
     let exe_url = format!("{}/{}/{}", DOWNLOAD_BASE, tag, ASSET_NAME);
     let checksum_url = format!("{}/{}/{}", DOWNLOAD_BASE, tag, CHECKSUM_NAME);
@@ -216,6 +225,21 @@ pub async fn check(resolved: &ResolvedProxy) -> Result<UpdateInfo, String> {
     let client = http_client(resolved)?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let (tag, exe_url, checksum_url) = remote_release(&client).await?;
+
+    // latest 可能临时指向快照类 Release（dict/price），它不是客户端版本，忽略而非报错。
+    if !is_version_tag(&tag) {
+        return Ok(UpdateInfo {
+            available: false,
+            local_version: local_version.clone(),
+            remote_version: local_version,
+            remote_url: String::new(),
+            remote_sha256: String::new(),
+            updated_at: String::new(),
+            asset_size: 0,
+            reason: "latest release is a non-version snapshot, ignored".into(),
+        });
+    }
+
     let sha = published_sha256(&client, &checksum_url).await?;
     let asset_size = match client
         .get(&exe_url)
@@ -259,6 +283,9 @@ pub async fn install(resolved: &ResolvedProxy) -> Result<String, String> {
     let client = http_client(resolved)?;
     let local_version = format!("v{}", env!("CARGO_PKG_VERSION"));
     let (tag, exe_url, checksum_url) = remote_release(&client).await?;
+    if !is_version_tag(&tag) {
+        return Err("latest release is not a client version; nothing to install".into());
+    }
     if !is_newer(&local_version, &tag) {
         return Err(format!("already running {} (latest is {})", local_version, tag));
     }
@@ -338,6 +365,15 @@ mod tests {
         assert!(is_newer("0.1.9", "0.2.0"));
         assert!(!is_newer("v0.1.2", "v0.1.2"));
         assert!(!is_newer("v0.2.0", "v0.1.9"));
+    }
+
+    #[test]
+    fn version_tag_recognized() {
+        assert!(is_version_tag("v0.1.19"));
+        assert!(is_version_tag("0.1.19"));
+        assert!(!is_version_tag("dict"));
+        assert!(!is_version_tag("price"));
+        assert!(!is_version_tag(""));
     }
 
     #[test]
