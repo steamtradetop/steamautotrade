@@ -140,6 +140,8 @@ fn parse_inventory_json(steamid: String, body: &Value) -> Result<InventorySnapsh
             buff_buy_num: 0,
             steamsell: 0,
             steambuy: 0,
+            steambuynum: 0,
+            steamsellnum: 0,
             price_at: String::new(),
             raw_json: description.map(|d| d.to_string()).unwrap_or_default(),
         });

@@ -27,7 +27,8 @@ use crate::modules::{self, ModuleChangeOutcome};
 use crate::price;
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
-use crate::store::{AccountView, InventoryItem, LocalAccountStore};
+use crate::store::{AccountView, InventoryItem, LocalAccountStore, StrategyRecord};
+use crate::strategy::{self, DecisionResult, Direction, Quote};
 use crate::update;
 
 /// 批量估价的实时进度（前端轮询展示"正在扫哪一件"）。
@@ -120,6 +121,22 @@ pub struct DictSyncInput {
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
 
+/// 汇率（元/美元）本地配置 key；未设置或非法时兜底 `strategy::DEFAULT_USD_RATE`。
+/// 中心自动取汇率值的对接位留在此处，首版只读本地配置。
+const USD_RATE_CONFIG_KEY: &str = "usd_rate";
+
+/// 读取本地配置汇率；缺省/非法返回兜底 5.0。
+fn resolve_usd_rate(store: &LocalAccountStore) -> f64 {
+    match store.get_config(USD_RATE_CONFIG_KEY) {
+        Ok(Some(v)) => v
+            .parse::<f64>()
+            .ok()
+            .filter(|r| *r > 0.0)
+            .unwrap_or(strategy::DEFAULT_USD_RATE),
+        _ => strategy::DEFAULT_USD_RATE,
+    }
+}
+
 /// API message envelope.
 #[derive(serde::Serialize)]
 pub struct ApiMsg {
@@ -166,6 +183,7 @@ pub fn router(
         .route("/api/inventory/refresh-all", post(refresh_all_inventory))
         .route("/api/inventory/price-all", post(price_all_inventory))
         .route("/api/inventory/price-all/status", get(price_all_status))
+        .route("/api/strategy", get(list_strategy))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/price/status", get(price_status))
@@ -573,6 +591,41 @@ pub struct PriceAllInput {
     pub account_id: Option<i64>,
 }
 
+/// 把本地决策结果组装为决策记录并回写（algorithm 固定 buysell，state=完成）。
+fn persist_strategy(store: &LocalAccountStore, result: &DecisionResult) {
+    let direction = match result.direction {
+        Direction::SellSteam => "sell_steam",
+        Direction::SellBuff => "sell_buff",
+        Direction::Skip => "skip",
+    };
+    let record = StrategyRecord {
+        hashname: result.hashname.clone(),
+        algorithm: "buysell".to_string(),
+        price: result.suggested_price,
+        decision: result.reason.clone(),
+        tier: result.tier.clone(),
+        priority: result.priority,
+        nexttime: String::new(),
+        state: 2,
+        runcount: 0,
+        lastruntime: String::new(),
+        uptime: String::new(),
+        s2b: result.s2b,
+        b2s: result.b2s,
+        cost: result.cost,
+        direction: direction.to_string(),
+    };
+    let _ = store.upsert_strategy(&record, result.cooldown_hours);
+}
+
+/// 列出本地策略决策结果（只读展示，不下单）。
+async fn list_strategy(State(st): State<AppState>) -> Response {
+    match st.store.list_strategy() {
+        Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
 /// 批量估价：逐个扫描缓存饰品的 Steam 公开盘口，回填美元价到本地库。
 /// 顺序执行并在饰品之间节流，避免连打 Steam；价格为美元美分，人民币换算待中心。
 async fn price_all_inventory(
@@ -656,6 +709,8 @@ async fn price_all_inventory(
         let mut acct_failed = 0usize;
         let mut steamsell = 0i64;
         let mut steambuy = 0i64;
+        let mut steambuynum = 0i64;
+        let mut steamsellnum = 0i64;
         let mut steam_err = String::new();
         match scansteam::lookup_bulk(&st.store, &name, appid).await {
             Ok(outcome) => {
@@ -666,11 +721,15 @@ async fn price_all_inventory(
                     &item.assetid,
                     q.steamsell,
                     q.steambuy,
+                    q.steambuynum,
+                    q.steamsellnum,
                 );
                 // Persist the daily snapshot the same way the single lookup does.
                 let _ = st.store.save_price_history(&name, &q);
                 steamsell = q.steamsell;
                 steambuy = q.steambuy;
+                steambuynum = q.steambuynum;
+                steamsellnum = q.steamsellnum;
                 if q.steamsell > 0 {
                     priced += 1;
                     acct_priced += 1;
@@ -734,6 +793,8 @@ async fn price_all_inventory(
                     &item.assetid,
                     steamsell,
                     steambuy,
+                    0,
+                    0,
                 );
             }
             if buffsell == 0 && buffbuy == 0 && (c.sellprice > 0 || c.buyprice > 0) {
@@ -752,6 +813,23 @@ async fn price_all_inventory(
                 );
             }
         }
+
+        // 本地策略决策：行情已取齐，纯本地计算，零额外网络请求；结果落本地决策表。
+        let rate = resolve_usd_rate(&st.store);
+        let quote = Quote {
+            hashname: name.clone(),
+            steamsell,
+            steambuy,
+            steambuynum,
+            steamsellnum,
+            buffsell,
+            buffbuy,
+            buff_sell_num: buffsellnum,
+            buff_buy_num: buffbuynum,
+            buyrmb: 0,
+        };
+        let result = strategy::decide(&quote, rate);
+        persist_strategy(&st.store, &result);
 
         item_reports.push(serde_json::json!({
             "assetid": item.assetid,

@@ -112,6 +112,7 @@
       <button class="nav-item" data-page="accounts" data-i18n="nav_accounts" hidden></button>
       <button class="nav-item" data-page="inventory" data-i18n="nav_inventory" hidden></button>
       <button class="nav-item" data-page="pricing" data-i18n="nav_pricing" hidden></button>
+      <button class="nav-item" data-page="strategy" data-i18n="nav_strategy" hidden></button>
       <button class="nav-item" data-page="settings" data-i18n="nav_settings" hidden></button>
       <button class="nav-item" data-page="about" data-i18n="nav_about" hidden></button>
     </nav>
@@ -226,6 +227,36 @@
         <div id="buff-result" class="proxy-status" hidden></div>
         <div id="pricing-msg" class="msg"></div>
         <p class="note" data-i18n="pricing_note"></p>
+      </div>
+    </section>
+
+    <section id="page-strategy" class="page" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_strategy"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-strategy-refresh" data-i18n="btn_strategy_refresh"></button>
+          </div>
+        </div>
+        <div id="strategy-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_item"></th>
+              <th data-i18n="th_strategy_dir"></th>
+              <th data-i18n="th_strategy_price"></th>
+              <th data-i18n="th_strategy_s2b"></th>
+              <th data-i18n="th_strategy_b2s"></th>
+              <th data-i18n="th_strategy_tier"></th>
+              <th data-i18n="th_strategy_next"></th>
+              <th data-i18n="th_strategy_note"></th>
+            </tr>
+          </thead>
+          <tbody id="strategy-tbody"></tbody>
+        </table>
+        <div id="strategy-empty" class="empty" style="display:none" data-i18n="strategy_empty"></div>
+        <div id="strategy-msg" class="msg"></div>
+        <p class="note" data-i18n="strategy_note"></p>
       </div>
     </section>
 
@@ -369,7 +400,7 @@ function stopBuffPoll() { if (buffPollTimer) { clearInterval(buffPollTimer); buf
 
 const I18N = {
   en: {
-    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_settings: 'General settings', nav_about: 'About',
+    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_strategy: 'Sell advice', nav_settings: 'General settings', nav_about: 'About',
     side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam toolkit · modules are turned on in the app market · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_market: 'App market',
@@ -378,6 +409,12 @@ const I18N = {
     accounts_desc: 'Bind Steam accounts, log in to refresh the Cookie, view the 2FA code.',
     inventory_desc: 'Read-only CS2 inventory snapshot for the bound accounts.',
     pricing_desc: 'Scan the public Steam market locally; prices may also be served back from the center.',
+    strategy_desc: 'Local sell advice: tier, direction and suggested price are computed on this machine; no order is placed.',
+    h_strategy: 'Sell advice', btn_strategy_refresh: 'Refresh',
+    strategy_empty: 'No advice yet — run batch pricing in Inventory first.',
+    strategy_note: 'Advice is computed locally after batch pricing. It is a suggestion only; the open-source client never places an order automatically.',
+    th_strategy_dir: 'Direction', th_strategy_price: 'Suggested price', th_strategy_s2b: 'Margin sell BUFF', th_strategy_b2s: 'Margin sell Steam', th_strategy_tier: 'Tier', th_strategy_next: 'Next review', th_strategy_note: 'Note',
+    dir_sell_steam: 'Sell Steam', dir_sell_buff: 'Sell BUFF', dir_skip: 'Hold off',
     settings_desc: 'Proxy and SDA salt used by the login flow.',
     about_desc: 'About this client and its local-only data promise.',
     dep_prefix: 'Depends on:',
@@ -491,7 +528,7 @@ const I18N = {
     about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
   },
   zh: {
-    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_settings: '通用设置', nav_about: '关于我们',
+    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_settings: '通用设置', nav_about: '关于我们',
     side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 工具箱 · 模块在应用市场里按需开启 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_market: '应用市场',
@@ -500,6 +537,12 @@ const I18N = {
     accounts_desc: '绑定 Steam 账号、登录刷新 Cookie、查看二次验证码。',
     inventory_desc: '读取已绑定账号的 CS2 库存快照（只读）。',
     pricing_desc: '本地扫描 Steam 公开行情，也可从中心获取价格。',
+    strategy_desc: '本地卖出建议：层级、方向与建议价在本机计算，不自动下单。',
+    h_strategy: '卖出建议', btn_strategy_refresh: '刷新',
+    strategy_empty: '暂无建议结果——请先在库存管理中执行批量估价。',
+    strategy_note: '建议在批量估价完成后于本机计算，仅供参考；开源客户端不会自动下单。',
+    th_strategy_dir: '方向', th_strategy_price: '建议价', th_strategy_s2b: '卖BUFF利润率', th_strategy_b2s: '卖Steam利润率', th_strategy_tier: '层级', th_strategy_next: '下次可评', th_strategy_note: '说明',
+    dir_sell_steam: '卖 Steam', dir_sell_buff: '卖 BUFF', dir_skip: '观望',
     settings_desc: '登录流程用到的代理与 SDA salt 设置。',
     about_desc: '关于本客户端与“数据只存本机”的说明。',
     dep_prefix: '依赖：',
@@ -653,6 +696,7 @@ function refreshPageData(page) {
   switch (page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
+    case 'strategy': loadStrategy(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
     default: break;
@@ -907,6 +951,43 @@ async function loadInventoryPage() {
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function strategyDirLabel(d) {
+  if (d === 'sell_steam') return t('dir_sell_steam');
+  if (d === 'sell_buff') return t('dir_sell_buff');
+  return t('dir_skip');
+}
+
+// 本地卖出建议结果（只读展示，不自动下单）。
+async function loadStrategy() {
+  if (!isEnabled('strategy')) return;
+  const tbody = $('strategy-tbody');
+  tbody.innerHTML = '';
+  $('strategy-empty').style.display = 'none';
+  $('strategy-status').innerHTML = '';
+  setMsg($('strategy-msg'), '', true);
+  try {
+    const res = await api('/api/strategy');
+    const rows = (res && res.items) || [];
+    $('strategy-empty').style.display = rows.length ? 'none' : 'block';
+    for (const r of rows) {
+      const dirCls = r.direction === 'skip' ? 'off' : 'ok';
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapeHtml(r.hashname) + '</td>' +
+        '<td><span class="pill ' + dirCls + '">' + strategyDirLabel(r.direction) + '</span></td>' +
+        '<td>' + cny(r.price) + '</td>' +
+        '<td>' + (Number(r.s2b) || 0).toFixed(1) + '%</td>' +
+        '<td>' + (Number(r.b2s) || 0).toFixed(1) + '%</td>' +
+        '<td>' + escapeHtml(r.tier || '-') + '</td>' +
+        '<td>' + (r.nexttime || '-') + '</td>' +
+        '<td>' + escapeHtml(r.decision || '') + '</td>';
+      tbody.appendChild(tr);
+    }
+  } catch (e) {
+    setMsg($('strategy-msg'), e.message, false);
+  }
 }
 
 // Price in CNY fen -> "¥12.34"; 0 / missing shows "-" (no live price yet).
@@ -1646,6 +1727,7 @@ $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
 $('btn-refresh-inventory').onclick = refreshAllInventory;
 $('btn-price-all').onclick = priceAllInventory;
+$('btn-strategy-refresh').onclick = loadStrategy;
 $('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
 $('inventory-modal').addEventListener('click', (e) => {
   if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;

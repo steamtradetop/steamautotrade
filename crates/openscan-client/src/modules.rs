@@ -18,6 +18,7 @@ pub const MODULE_MARKET: &str = "market";
 pub const MODULE_ACCOUNTS: &str = "accounts";
 pub const MODULE_INVENTORY: &str = "inventory";
 pub const MODULE_PRICING: &str = "pricing";
+pub const MODULE_STRATEGY: &str = "strategy";
 pub const MODULE_SETTINGS: &str = "settings";
 pub const MODULE_ABOUT: &str = "about";
 
@@ -73,6 +74,15 @@ pub const MODULES: &[ModuleDef] = &[
         placeholder: false,
         label_key: "nav_pricing",
         desc_key: "pricing_desc",
+    },
+    ModuleDef {
+        // 本地卖出建议：基于库存与行情在本机出层级/方向/建议价，不自动下单。
+        id: MODULE_STRATEGY,
+        depends_on: &[MODULE_INVENTORY, MODULE_PRICING],
+        default_enabled: false,
+        placeholder: false,
+        label_key: "nav_strategy",
+        desc_key: "strategy_desc",
     },
     ModuleDef {
         id: MODULE_SETTINGS,

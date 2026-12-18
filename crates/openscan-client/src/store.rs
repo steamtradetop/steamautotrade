@@ -76,6 +76,9 @@ pub struct InventoryItem {
     /// Steam 最新卖一/买一价（美元美分），本地批量估价回填；0=暂无盘口价。
     pub steamsell: i64,
     pub steambuy: i64,
+    /// Steam 买一/卖一挂单数量（对齐 pro_steam basic.steambuynum / steamsellnum）。
+    pub steambuynum: i64,
+    pub steamsellnum: i64,
     /// 最近一次本地估价时间。
     pub price_at: String,
     /// Kept in the local SQLite only; never serialized to the Web UI.
@@ -198,6 +201,33 @@ pub struct BasicQuote {
     pub buynum: i64,
 }
 
+/// 策略决策结果（本地 buysell 回写；对齐 pro_steam `steam_strategy_holding`）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct StrategyRecord {
+    pub hashname: String,
+    pub algorithm: String,
+    /// 建议卖价（人民币分）。
+    pub price: i64,
+    /// 决策说明摘要（层级|成本|方向|利润率）。
+    pub decision: String,
+    /// 层级名：L4-利润潜力 / L5-有求购 / L6-兜底 / L6-无数据。
+    pub tier: String,
+    pub priority: i32,
+    pub nexttime: String,
+    pub state: i64,
+    pub runcount: i64,
+    pub lastruntime: String,
+    pub uptime: String,
+    /// 卖 BUFF 利润率（%）。
+    pub s2b: f64,
+    /// 卖 Steam 利润率（%）。
+    pub b2s: f64,
+    /// 兜底成本（人民币分）。
+    pub cost: i64,
+    /// sell_steam / sell_buff / skip。
+    pub direction: String,
+}
+
 /// 本地价格快照状态（供前端展示缓存版本与覆盖情况）。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BasicStatus {
@@ -246,6 +276,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/buff_item_history.sql"),
             include_str!("../../../sqlfile/openscan/item_dict.sql"),
             include_str!("../../../sqlfile/openscan/steam_item_basic.sql"),
+            include_str!("../../../sqlfile/openscan/steam_strategy_holding.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -267,6 +298,8 @@ impl LocalAccountStore {
             ("buff_buy_num", "INTEGER NOT NULL DEFAULT 0"),
             ("steamsell", "INTEGER NOT NULL DEFAULT 0"),
             ("steambuy", "INTEGER NOT NULL DEFAULT 0"),
+            ("steambuynum", "INTEGER NOT NULL DEFAULT 0"),
+            ("steamsellnum", "INTEGER NOT NULL DEFAULT 0"),
             ("price_at", "TEXT NOT NULL DEFAULT ''"),
         ];
         for (col, decl) in price_columns {
@@ -693,7 +726,8 @@ impl LocalAccountStore {
             .prepare(
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
                         amount, tradable, marketable, icon_url, sellprice_fen,
-                        buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy, price_at
+                        buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy,
+                        steambuynum, steamsellnum, price_at
                  FROM inventory_item
                 WHERE account_id = ?1
                 ORDER BY name, assetid",
@@ -720,7 +754,9 @@ impl LocalAccountStore {
                     buff_buy_num: r.get(13)?,
                     steamsell: r.get(14)?,
                     steambuy: r.get(15)?,
-                    price_at: r.get(16)?,
+                    steambuynum: r.get(16)?,
+                    steamsellnum: r.get(17)?,
+                    price_at: r.get(18)?,
                     raw_json: String::new(),
                 })
             })
@@ -780,8 +816,8 @@ impl LocalAccountStore {
                     account_id, appid, contextid, assetid, classid, instanceid,
                     name, market_name, item_type, amount, tradable, marketable,
                     icon_url, sellprice_fen, buffbuy_fen, buff_sell_num, buff_buy_num,
-                    steamsell, steambuy, price_at, raw_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                    steamsell, steambuy, steambuynum, steamsellnum, price_at, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     account_id,
                     snapshot.appid,
@@ -802,6 +838,8 @@ impl LocalAccountStore {
                     item.buff_buy_num,
                     item.steamsell,
                     item.steambuy,
+                    item.steambuynum,
+                    item.steamsellnum,
                     item.price_at,
                     item.raw_json,
                     refreshed_at,
@@ -814,7 +852,8 @@ impl LocalAccountStore {
             .map_err(|e| format!("failed to commit inventory tx: {}", e))
     }
 
-    /// 回填单件饰品的 Steam 盘口最新价（美元美分）与估价时间；0 表示暂无有效盘口。
+    /// 回填单件饰品的 Steam 盘口最新价与挂单数量（美元美分/数量）；0 表示暂无有效盘口。
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_item_price(
         &self,
         account_id: i64,
@@ -822,6 +861,8 @@ impl LocalAccountStore {
         assetid: &str,
         steamsell: i64,
         steambuy: i64,
+        steambuynum: i64,
+        steamsellnum: i64,
     ) -> Result<(), String> {
         let conn = self
             .conn
@@ -830,9 +871,9 @@ impl LocalAccountStore {
         let ts = now_str();
         conn.execute(
             "UPDATE inventory_item
-                SET steamsell = ?1, steambuy = ?2, price_at = ?3
-              WHERE account_id = ?4 AND appid = ?5 AND assetid = ?6",
-            params![steamsell, steambuy, ts, account_id, appid, assetid],
+                SET steamsell = ?1, steambuy = ?2, steambuynum = ?3, steamsellnum = ?4, price_at = ?5
+              WHERE account_id = ?6 AND appid = ?7 AND assetid = ?8",
+            params![steamsell, steambuy, steambuynum, steamsellnum, ts, account_id, appid, assetid],
         )
         .map_err(|e| format!("failed to update item price: {}", e))?;
         Ok(())
@@ -1414,6 +1455,118 @@ impl LocalAccountStore {
             synced_at: cfg("basic_synced_at"),
         })
     }
+
+    /// 回写一条策略决策（按 algorithm+hashname 幂等 upsert，runcount 累加）。
+    /// 结构化明细写入 `lastokinfo` JSON；`decision` 列存摘要，对齐 pro_steam 表口径。
+    pub fn upsert_strategy(
+        &self,
+        rec: &StrategyRecord,
+        cooldown_hours: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        let nexttime = (cn_now() + chrono::Duration::hours(cooldown_hours))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+
+        let old_runcount: i64 = conn
+            .query_row(
+                "SELECT runcount FROM steam_strategy_holding WHERE algorithm = ?1 AND hashname = ?2",
+                params![rec.algorithm, rec.hashname],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        let runcount = old_runcount + 1;
+
+        let info = serde_json::to_string(&serde_json::json!({
+            "tier": rec.tier,
+            "direction": rec.direction,
+            "s2b": rec.s2b,
+            "b2s": rec.b2s,
+            "cost": rec.cost,
+        }))
+        .unwrap_or_default();
+        let id = format!("{}:{}", rec.algorithm, rec.hashname);
+        conn.execute(
+            "INSERT INTO steam_strategy_holding
+                (id, hashname, algorithm, price, decision, priority, nexttime, state,
+                 runcount, lastruntime, uptime, lastokinfo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 2, ?8, ?9, ?10, ?11)
+             ON CONFLICT(algorithm, hashname) DO UPDATE SET
+                price = excluded.price, decision = excluded.decision,
+                priority = excluded.priority, nexttime = excluded.nexttime, state = 2,
+                runcount = excluded.runcount, lastruntime = excluded.lastruntime,
+                uptime = excluded.uptime, lastokinfo = excluded.lastokinfo",
+            params![
+                id,
+                rec.hashname,
+                rec.algorithm,
+                rec.price,
+                rec.decision,
+                rec.priority,
+                nexttime,
+                runcount,
+                now,
+                now,
+                info,
+            ],
+        )
+        .map_err(|e| format!("failed to upsert strategy: {}", e))?;
+        Ok(())
+    }
+
+    /// 读取全部策略决策记录（按优先级降序）。
+    pub fn list_strategy(&self) -> Result<Vec<StrategyRecord>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT hashname, algorithm, price, decision, priority, nexttime, state,
+                        runcount, lastruntime, uptime, lastokinfo
+                 FROM steam_strategy_holding
+                 ORDER BY priority DESC, nexttime ASC",
+            )
+            .map_err(|e| format!("failed to prepare strategy query: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let lastok: String = r.get(10).unwrap_or_default();
+                let info: serde_json::Value = serde_json::from_str(&lastok).unwrap_or(serde_json::Value::Null);
+                let pick = |k: &str, default: f64| {
+                    info.get(k).and_then(|v| v.as_f64()).unwrap_or(default)
+                };
+                Ok(StrategyRecord {
+                    hashname: r.get(0)?,
+                    algorithm: r.get(1)?,
+                    price: r.get(2)?,
+                    decision: r.get(3)?,
+                    tier: info.get("tier").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    priority: r.get(4)?,
+                    nexttime: r.get(5)?,
+                    state: r.get(6)?,
+                    runcount: r.get(7)?,
+                    lastruntime: r.get(8)?,
+                    uptime: r.get(9)?,
+                    s2b: pick("s2b", 0.0),
+                    b2s: pick("b2s", 0.0),
+                    cost: info.get("cost").and_then(|v| v.as_i64()).unwrap_or(0),
+                    direction: info.get("direction").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                })
+            })
+            .map_err(|e| format!("failed to query strategy: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read strategy row: {}", e))?);
+        }
+        Ok(out)
+    }
 }
 
 #[async_trait]
@@ -1542,6 +1695,8 @@ mod tests {
                     buff_buy_num: 0,
                     steamsell: 0,
                     steambuy: 0,
+                    steambuynum: 0,
+                    steamsellnum: 0,
                     price_at: String::new(),
                     raw_json: "{\"tradable\":1}".into(),
                 },
@@ -1562,6 +1717,8 @@ mod tests {
                     buff_buy_num: 0,
                     steamsell: 0,
                     steambuy: 0,
+                    steambuynum: 0,
+                    steamsellnum: 0,
                     price_at: String::new(),
                     raw_json: "{}".into(),
                 },
@@ -1743,5 +1900,41 @@ mod tests {
         assert_eq!(row.buypricemin, 7200);
         assert_eq!(row.sellnum, 7);
         assert_eq!(row.buynum, 6);
+    }
+
+    #[test]
+    fn strategy_upsert_list_runcount_roundtrip() {
+        let store = mem_store("strategy_holding");
+        let rec = StrategyRecord {
+            hashname: "AK-47 | Test (FT)".into(),
+            algorithm: "buysell".into(),
+            price: 800,
+            decision: "成本500分；方向sell_buff".into(),
+            tier: "L4-利润潜力".into(),
+            priority: 30,
+            nexttime: String::new(),
+            state: 2,
+            runcount: 0,
+            lastruntime: String::new(),
+            uptime: String::new(),
+            s2b: 16.0,
+            b2s: 5.0,
+            cost: 500,
+            direction: "sell_buff".into(),
+        };
+        store.upsert_strategy(&rec, 48).unwrap();
+        store.upsert_strategy(&rec, 48).unwrap(); // 幂等：同一 (algorithm, hashname) 累加 runcount
+
+        let rows = store.list_strategy().unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.hashname, rec.hashname);
+        assert_eq!(row.priority, 30);
+        assert_eq!(row.tier, "L4-利润潜力");
+        assert_eq!(row.s2b, 16.0);
+        assert_eq!(row.cost, 500);
+        assert_eq!(row.direction, "sell_buff");
+        assert_eq!(row.runcount, 2);
+        assert!(!row.nexttime.is_empty());
     }
 }
