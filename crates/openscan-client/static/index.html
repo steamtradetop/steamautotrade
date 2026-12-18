@@ -258,6 +258,50 @@
         <div id="strategy-msg" class="msg"></div>
         <p class="note" data-i18n="strategy_note"></p>
       </div>
+
+      <div class="card">
+        <h2 data-i18n="h_price_limits"></h2>
+        <div class="row">
+          <label><span data-i18n="lbl_floor"></span>
+            <input id="in-floor" type="number" step="0.01" min="0" data-ph="ph_floor" autocomplete="off" />
+          </label>
+          <label><span data-i18n="lbl_ceiling"></span>
+            <input id="in-ceiling" type="number" step="0.01" min="0" data-ph="ph_ceiling" autocomplete="off" />
+          </label>
+          <button id="btn-limits-save" data-i18n="btn_limits_save"></button>
+        </div>
+        <div id="limits-msg" class="msg"></div>
+        <p class="note" data-i18n="note_limits"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_sell_orders"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-so-refresh" data-i18n="btn_so_refresh"></button>
+            <button id="btn-so-plan" data-i18n="btn_so_plan"></button>
+            <button class="danger" id="btn-so-apply" data-i18n="btn_so_apply"></button>
+          </div>
+        </div>
+        <div id="so-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="so-check-all"></th>
+              <th data-i18n="th_item"></th>
+              <th data-i18n="th_so_current"></th>
+              <th data-i18n="th_so_market"></th>
+              <th data-i18n="th_so_action"></th>
+              <th data-i18n="th_so_target"></th>
+              <th data-i18n="th_so_reason"></th>
+            </tr>
+          </thead>
+          <tbody id="so-tbody"></tbody>
+        </table>
+        <div id="so-empty" class="empty" style="display:none" data-i18n="so_empty"></div>
+        <div id="so-msg" class="msg"></div>
+        <p class="note" data-i18n="so_note"></p>
+      </div>
     </section>
 
     <section id="page-settings" class="page" hidden>
@@ -525,7 +569,24 @@ const I18N = {
     about_1: '<b>Double-click Steamtop.exe</b> — it starts a local service on 127.0.0.1 and opens this UI in your browser. No command line, no setup.',
     about_2: 'Accounts, passwords, encrypted SDA, cookies, salt, language and proxy settings are stored only in <b>Steamtop.db</b> next to the exe. Nothing is uploaded.',
     about_3: 'The SDA you paste as plaintext JSON is <b>encrypted locally</b> before being written to SQLite. 2FA codes are generated offline from the saved SDA; click one to copy it.',
-    about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.'
+    about_4: 'The login and proxy code is open source and auditable in the <b>steamautotrade</b> repository.',
+    h_sell_orders: 'Selling listings',
+    h_price_limits: 'Price limits',
+    lbl_floor: 'Min sell price (¥)', lbl_ceiling: 'Max buy price (¥)',
+    ph_floor: '0 = no floor', ph_ceiling: '0 = no ceiling',
+    btn_limits_save: 'Save', limits_saved: 'Price limits saved locally.',
+    note_limits: 'Min sell price: listings priced below this are left unsold. Max buy price: buy offers priced above this are not placed. Empty / 0 means unlimited.',
+    btn_so_refresh: 'Refresh listings', btn_so_plan: 'Plan repricing', btn_so_apply: 'Apply repricing',
+    th_so_current: 'Current price', th_so_market: 'Market', th_so_action: 'Action', th_so_target: 'Target', th_so_reason: 'Reason',
+    so_empty: 'No selling listings yet.', so_no_account: 'No account bound yet.', so_none_selected: 'No listing selected to reprice.',
+    so_action_change: 'Reprice', so_action_same: 'Same', so_action_keep_own: 'Keep', so_action_below_floor: 'Below floor', so_action_no_quote: 'No quote',
+    so_plan_ing: 'Reading market prices for every listing…',
+    so_plan_ok: '{n} of {t} listings need repricing; the rest stay as-is.',
+    so_confirm: 'Reprice {n} listing(s)? This changes your live BUFF listings.',
+    so_apply_ing: 'Applying repricing (sequential, with delay)…',
+    so_apply_ok: 'Repriced {n} listing(s) successfully.',
+    so_apply_partial: 'Done: {ok}/{t} succeeded; check the messages for failures.',
+    so_note: 'Target price tracks the BUFF lowest listing; it never undercuts the market by a fixed step or one cent. Listings below your minimum floor are left unchanged. Repricing runs only when you click the button.'
   },
   zh: {
     nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_settings: '通用设置', nav_about: '关于我们',
@@ -652,7 +713,24 @@ const I18N = {
     about_1: '<b>双击 Steamtop.exe</b> 即可运行——它在本机 127.0.0.1 启动服务并自动打开这个界面，无需命令行、无需安装。',
     about_2: '账号、密码、加密后的 SDA、Cookie、salt、语言与代理设置，全部只存在 exe 同目录的 <b>Steamtop.db</b> 里，绝不上传。',
     about_3: '你粘贴的明文 JSON 格式 SDA 会先<b>在本机加密</b>再写入 SQLite。二次码由本地 SDA 离线计算，点一下即可复制。',
-    about_4: '登录与代理逻辑全部开源，可在 <b>steamautotrade</b> 仓库审计。'
+    about_4: '登录与代理逻辑全部开源，可在 <b>steamautotrade</b> 仓库审计。',
+    h_sell_orders: '在售单管理',
+    h_price_limits: '价格底线 / 上限',
+    lbl_floor: '最低卖价（元）', lbl_ceiling: '最高买价（元）',
+    ph_floor: '0 = 不限', ph_ceiling: '0 = 不限',
+    btn_limits_save: '保存', limits_saved: '价格底线已本地保存。',
+    note_limits: '最低卖价：现价低于此值的在售单不卖不改。最高买价：求购价高于此值的不挂求购。留空或 0 表示不限。',
+    btn_so_refresh: '拉取在售单', btn_so_plan: '生成改价计划', btn_so_apply: '一键改价',
+    th_so_current: '当前挂价', th_so_market: 'BUFF 现价', th_so_action: '判定', th_so_target: '目标价', th_so_reason: '说明',
+    so_empty: '暂无在售单。', so_no_account: '尚未绑定账号。', so_none_selected: '未选择要改价的在售单。',
+    so_action_change: '需改价', so_action_same: '持平', so_action_keep_own: '保持', so_action_below_floor: '低于最低价', so_action_no_quote: '无现价',
+    so_plan_ing: '正在逐条读取现价…',
+    so_plan_ok: '{t} 条在售单中，{n} 条需要改价，其余保持不变。',
+    so_confirm: '确认改价 {n} 条在售单？这会改动你在 BUFF 上的在线挂单。',
+    so_apply_ing: '正在逐条改价（顺序执行、间隔节流）…',
+    so_apply_ok: '已成功改价 {n} 条。',
+    so_apply_partial: '完成：{ok}/{t} 条成功，失败条目见说明。',
+    so_note: '目标价跟到 BUFF 最低在售价，不按固定档位或一分钱主动杀价；低于你设定最低价的在售单保持不改。改价只在你点按钮时执行。'
   }
 };
 
@@ -696,7 +774,7 @@ function refreshPageData(page) {
   switch (page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
-    case 'strategy': loadStrategy(); break;
+    case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
     default: break;
@@ -995,6 +1073,131 @@ function formatPrice(fen) {
   const n = Number(fen) || 0;
   if (n <= 0) return '-';
   return '¥' + (n / 100).toFixed(2);
+}
+
+// ---- 价格底线 / 上限（本地保存，不上传中心）----
+async function loadLimits() {
+  try {
+    const res = await api('/api/strategy/config');
+    const c = res.config || {};
+    $('in-floor').value = c.default_floor_yuan || '';
+    $('in-ceiling').value = c.default_ceiling_yuan || '';
+  } catch (e) { /* 配置缺省即不限 */ }
+}
+
+async function saveLimits() {
+  const floor = parseFloat($('in-floor').value) || 0;
+  const ceiling = parseFloat($('in-ceiling').value) || 0;
+  try {
+    await api('/api/strategy/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ default_floor_yuan: floor, default_ceiling_yuan: ceiling })
+    });
+    setMsg($('limits-msg'), t('limits_saved'), true);
+  } catch (e) { setMsg($('limits-msg'), e.message, false); }
+}
+
+// ---- 在售单管理（卖出跟价）----
+let soPlans = [];
+
+function activeAccount() {
+  return accountCache.find(a => a.is_active) || accountCache[0] || null;
+}
+
+function soActionLabel(a) {
+  return t('so_action_' + (a || 'no_quote'));
+}
+
+function renderSellOrders() {
+  const tbody = $('so-tbody');
+  tbody.innerHTML = '';
+  $('so-empty').style.display = soPlans.length ? 'none' : 'block';
+  for (const o of soPlans) {
+    const tr = document.createElement('tr');
+    const canCheck = o.action === 'change';
+    const checked = canCheck ? 'checked' : '';
+    const disabled = canCheck ? '' : 'disabled';
+    const pillCls = o.action === 'change' ? 'ok' : 'off';
+    tr.innerHTML =
+      '<td><input type="checkbox" class="so-check" data-order="' + escapeHtml(o.buff_order_id) + '" ' + checked + ' ' + disabled + '></td>' +
+      '<td>' + escapeHtml(o.market_hash_name || o.buff_order_id) + '</td>' +
+      '<td>' + formatPrice(o.buff_sell_price) + '</td>' +
+      '<td>' + formatPrice(o.market_sell_fen) + '</td>' +
+      '<td><span class="pill ' + pillCls + '">' + soActionLabel(o.action) + '</span></td>' +
+      '<td>' + formatPrice(o.target_fen) + '</td>' +
+      '<td>' + escapeHtml(o.reason || '') + '</td>';
+    tbody.appendChild(tr);
+  }
+  const allBox = $('so-check-all');
+  const boxes = tbody.querySelectorAll('.so-check');
+  allBox.onchange = () => { boxes.forEach(c => { if (!c.disabled) c.checked = allBox.checked; }); };
+}
+
+async function loadSellOrders() {
+  if (!isEnabled('strategy')) return;
+  const acc = activeAccount();
+  $('so-tbody').innerHTML = '';
+  $('so-empty').style.display = 'none';
+  setMsg($('so-msg'), '', true);
+  if (!acc) { $('so-empty').style.display = 'block'; $('so-empty').textContent = t('so_no_account'); return; }
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/sell-orders');
+    soPlans = (res.items || []).map(o => ({
+      ...o,
+      action: o.action || '',
+      target_fen: o.target_fen || 0,
+      market_sell_fen: o.market_sell_fen || 0,
+      reason: o.reason || ''
+    }));
+    renderSellOrders();
+  } catch (e) { setMsg($('so-msg'), e.message, false); }
+}
+
+async function planSellOrders() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('so-msg'), t('so_no_account'), false); return; }
+  setMsg($('so-msg'), t('so_plan_ing'), true);
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/sell-orders/plan');
+    soPlans = res.items || [];
+    renderSellOrders();
+    const n = soPlans.filter(o => o.action === 'change').length;
+    setMsg($('so-msg'), t('so_plan_ok', { n: n, t: soPlans.length }), true);
+  } catch (e) { setMsg($('so-msg'), e.message, false); }
+}
+
+async function applySellOrders() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('so-msg'), t('so_no_account'), false); return; }
+  const boxes = document.querySelectorAll('.so-check:checked');
+  const orders = [];
+  boxes.forEach(b => {
+    const o = soPlans.find(x => x.buff_order_id === b.getAttribute('data-order'));
+    if (o && o.action === 'change') {
+      orders.push({ order_id: o.buff_order_id, buffid: o.buffid, target_fen: o.target_fen });
+    }
+  });
+  if (!orders.length) { setMsg($('so-msg'), t('so_none_selected'), false); return; }
+  if (!confirm(t('so_confirm', { n: orders.length }))) return;
+  setMsg($('so-msg'), t('so_apply_ing'), true);
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/sell-orders/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orders })
+    });
+    const results = res.results || [];
+    const fail = results.filter(r => !r.ok);
+    if (fail.length) {
+      setMsg($('so-msg'), t('so_apply_partial', { ok: res.ok_count, t: res.total }), false);
+    } else {
+      setMsg($('so-msg'), t('so_apply_ok', { n: res.ok_count }), true);
+    }
+    // 改完价重新拉取远端快照，回写本地最新挂价。
+    try { await api('/api/accounts/' + acc.id + '/sell-orders/refresh', { method: 'POST' }); } catch (e) { /* 快照刷新失败不阻断 */ }
+    await loadSellOrders();
+  } catch (e) { setMsg($('so-msg'), e.message, false); }
 }
 
 function openInventoryModal() { $('inventory-modal').hidden = false; }
@@ -1728,6 +1931,10 @@ $('btn-refresh').onclick = loadAccounts;
 $('btn-refresh-inventory').onclick = refreshAllInventory;
 $('btn-price-all').onclick = priceAllInventory;
 $('btn-strategy-refresh').onclick = loadStrategy;
+$('btn-limits-save').onclick = saveLimits;
+$('btn-so-refresh').onclick = loadSellOrders;
+$('btn-so-plan').onclick = planSellOrders;
+$('btn-so-apply').onclick = applySellOrders;
 $('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
 $('inventory-modal').addEventListener('click', (e) => {
   if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;

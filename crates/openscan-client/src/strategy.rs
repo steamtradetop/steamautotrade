@@ -38,6 +38,82 @@ pub enum Direction {
     Skip,
 }
 
+/// 卖出改价目标判定（纯计算；跟到 BUFF 现价平，不主动杀价、不做 ±0.01 挪步）。
+///
+/// 口径（客户拍板）：
+/// - 目标价 = BUFF 最低在售现价（人民币分）；
+/// - 现价 ≥ 用户最低价才跟；现价低于最低价 → 不卖、不改；
+/// - 当前挂价已不高于现价（自己排前或持平）→ 保持，不主动提价；
+/// - 无现价数据 → 不动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SellAdjustAction {
+    /// 无现价数据，不动。
+    NoQuote,
+    /// 现价低于用户最低价，避免贱卖，不动。
+    BelowFloor {
+        market_fen: i64,
+        floor_fen: i64,
+    },
+    /// 当前挂价已不高于现价，保持不动（不主动提价）。
+    KeepOwn {
+        target_fen: i64,
+        current_fen: i64,
+    },
+    /// 目标价与当前挂价一致，无需改。
+    Same {
+        target_fen: i64,
+    },
+    /// 需要降价到目标价（跟到现价平，不低于现价）。
+    Change {
+        target_fen: i64,
+        current_fen: i64,
+    },
+}
+
+/// 计算单件在售单的改价目标。
+///
+/// `current_fen`：当前挂价（人民币分）；`market_sell_fen`：BUFF 最低在售现价（人民币分）；
+/// `floor_fen`：用户最低价（人民币分；0 = 不限）。
+pub fn plan_sell_adjust(
+    current_fen: i64,
+    market_sell_fen: i64,
+    floor_fen: i64,
+) -> SellAdjustAction {
+    if market_sell_fen <= 0 {
+        return SellAdjustAction::NoQuote;
+    }
+    if floor_fen > 0 && market_sell_fen < floor_fen {
+        return SellAdjustAction::BelowFloor {
+            market_fen: market_sell_fen,
+            floor_fen,
+        };
+    }
+    if current_fen > 0 && market_sell_fen > current_fen {
+        return SellAdjustAction::KeepOwn {
+            target_fen: market_sell_fen,
+            current_fen,
+        };
+    }
+    if market_sell_fen == current_fen {
+        return SellAdjustAction::Same {
+            target_fen: market_sell_fen,
+        };
+    }
+    SellAdjustAction::Change {
+        target_fen: market_sell_fen,
+        current_fen,
+    }
+}
+
+/// 单件底价 / 上限（人民币分）；0 表示该侧不限（继承全局默认后仍为 0）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PriceLimits {
+    /// 最低卖价（人民币分）；建议卖价低于此值则不建议挂出。
+    pub floor_fen: i64,
+    /// 最高买价（人民币分）；买入参考价高于此值则不建议买。
+    pub ceiling_fen: i64,
+}
+
 /// 决策结果（本地首版）。
 #[derive(Debug, Clone)]
 pub struct DecisionResult {
@@ -57,6 +133,12 @@ pub struct DecisionResult {
     pub b2s: f64,
     /// 建议保守卖价（人民币分；0 = 暂无有效卖价）
     pub suggested_price: i64,
+    /// 买入参考价（人民币分；0 = 暂无有效买入盘口）。
+    pub buy_price: i64,
+    /// 建议卖价低于客户底价 → 不建议挂出。
+    pub below_floor: bool,
+    /// 买入参考价高于客户上限 → 不建议买。
+    pub above_ceiling: bool,
     pub reason: String,
 }
 
@@ -90,8 +172,20 @@ pub fn fallback_cost(q: &Quote, usd_rate: f64) -> i64 {
     q.buffbuy.max(steam_side)
 }
 
-/// 对单件饰品出决策。`usd_rate` 为元/美元汇率。
+/// 对单件饰品出决策（无底线 / 上限限制，沿用默认空限制）。`usd_rate` 为元/美元汇率。
 pub fn decide(q: &Quote, usd_rate: f64) -> DecisionResult {
+    decide_with_limits(q, usd_rate, PriceLimits::default())
+}
+
+/// 对单件饰品出决策，带客户自定义底价 / 上限拦截。
+///
+/// 底线拦截只做标记与方向收敛：建议卖价低于底价则转为观望；买入参考价高于上限则标记。
+/// 不在此做固定 ±0.01 的跟价挪步；跟价步长留待执行阶段按比例 / 阈值计算。
+pub fn decide_with_limits(
+    q: &Quote,
+    usd_rate: f64,
+    limits: PriceLimits,
+) -> DecisionResult {
     let rate = if usd_rate > 0.0 { usd_rate } else { DEFAULT_USD_RATE };
     let cost = fallback_cost(q, rate);
 
@@ -99,6 +193,15 @@ pub fn decide(q: &Quote, usd_rate: f64) -> DecisionResult {
     let steam_sell_rmb = nonempty(q.steamsell).map(|v| v * rate);
     // 保守卖价：两侧在售取较小者（人民币分）。
     let consv_sell_rmb: Option<f64> = match (nonempty(q.buffsell), steam_sell_rmb) {
+        (Some(b), Some(s)) => Some(b.min(s)),
+        (Some(b), None) => Some(b),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
+    };
+
+    // 买入参考价：两侧买入盘口取较小有效者（人民币分）。
+    let steam_buy_rmb = nonempty(q.steambuy).map(|v| v * rate);
+    let buy_price: Option<f64> = match (nonempty(q.buffbuy), steam_buy_rmb) {
         (Some(b), Some(s)) => Some(b.min(s)),
         (Some(b), None) => Some(b),
         (None, Some(s)) => Some(s),
@@ -119,8 +222,17 @@ pub fn decide(q: &Quote, usd_rate: f64) -> DecisionResult {
         None => 0.0,
     };
 
-    // 平台倾向：卖 Steam 利润率明显更高才切 Steam，否则默认卖 BUFF。
-    let direction = if consv_sell_rmb.is_none() || cost <= 0 {
+    let suggested_price = consv_sell_rmb.map(|v| v.round() as i64).unwrap_or(0);
+    let buy_price_i64 = buy_price.map(|v| v.round() as i64).unwrap_or(0);
+
+    // 客户底线 / 上限拦截（0 = 不限）。
+    let below_floor = limits.floor_fen > 0 && suggested_price > 0 && suggested_price < limits.floor_fen;
+    let above_ceiling = limits.ceiling_fen > 0 && buy_price_i64 > 0 && buy_price_i64 > limits.ceiling_fen;
+
+    // 平台倾向：卖 Steam 利润率明显更高才切 Steam，否则默认卖 BUFF；低于底价强制观望。
+    let direction = if below_floor {
+        Direction::Skip
+    } else if consv_sell_rmb.is_none() || cost <= 0 {
         Direction::Skip
     } else if b2s > s2b + PLATFORM_BIAS {
         Direction::SellSteam
@@ -143,12 +255,15 @@ pub fn decide(q: &Quote, usd_rate: f64) -> DecisionResult {
         TIER_NONE
     };
 
-    let suggested_price = consv_sell_rmb.map(|v| v.round() as i64).unwrap_or(0);
-
-    let reason = format!(
+    let mut reason = format!(
         "成本{}分；卖BUFF利润率{:.1}%；卖Steam利润率{:.1}%；方向{:?}",
         cost, s2b, b2s, direction
     );
+    if below_floor {
+        reason = format!("建议卖价{}分低于底价{}分，不建议挂出", suggested_price, limits.floor_fen);
+    } else if above_ceiling {
+        reason = format!("买入参考价{}分高于上限{}分，不建议买", buy_price_i64, limits.ceiling_fen);
+    }
 
     DecisionResult {
         hashname: q.hashname.clone(),
@@ -160,6 +275,9 @@ pub fn decide(q: &Quote, usd_rate: f64) -> DecisionResult {
         s2b,
         b2s,
         suggested_price,
+        buy_price: buy_price_i64,
+        below_floor,
+        above_ceiling,
         reason,
     }
 }
@@ -258,5 +376,106 @@ mod tests {
         q.buffbuy = 750;
         let r = decide(&q, DEFAULT_USD_RATE);
         assert_eq!(r.direction, Direction::SellSteam);
+    }
+
+    #[test]
+    fn below_floor_forces_skip() {
+        // 保守卖价约 750 分，底价设 1000 分 → 低于底价，强制观望。
+        let mut q = base();
+        q.steamsell = 150;
+        q.steambuy = 120;
+        q.buffsell = 800;
+        q.buffbuy = 600;
+        let limits = PriceLimits { floor_fen: 1000, ceiling_fen: 0 };
+        let r = decide_with_limits(&q, DEFAULT_USD_RATE, limits);
+        assert!(r.below_floor);
+        assert_eq!(r.direction, Direction::Skip);
+        assert!(!r.above_ceiling);
+    }
+
+    #[test]
+    fn above_ceiling_flags_buy() {
+        // 买入参考价约 600 分，上限设 500 分 → 高于上限，标记不建议买。
+        let mut q = base();
+        q.steamsell = 150;
+        q.steambuy = 120;
+        q.buffsell = 800;
+        q.buffbuy = 600;
+        let limits = PriceLimits { floor_fen: 0, ceiling_fen: 500 };
+        let r = decide_with_limits(&q, DEFAULT_USD_RATE, limits);
+        assert!(r.above_ceiling);
+        assert_eq!(r.buy_price, 600);
+        assert!(!r.below_floor);
+    }
+
+    #[test]
+    fn zero_limits_are_unrestricted() {
+        let mut q = base();
+        q.steamsell = 150;
+        q.steambuy = 120;
+        q.buffsell = 800;
+        q.buffbuy = 600;
+        let r = decide_with_limits(&q, DEFAULT_USD_RATE, PriceLimits::default());
+        assert!(!r.below_floor && !r.above_ceiling);
+    }
+
+    #[test]
+    fn sell_adjust_no_quote_when_market_empty() {
+        assert_eq!(
+            plan_sell_adjust(900, 0, 0),
+            SellAdjustAction::NoQuote
+        );
+    }
+
+    #[test]
+    fn sell_adjust_below_floor_keeps_order() {
+        match plan_sell_adjust(900, 800, 1000) {
+            SellAdjustAction::BelowFloor { market_fen, floor_fen } => {
+                assert_eq!(market_fen, 800);
+                assert_eq!(floor_fen, 1000);
+            }
+            other => panic!("expected BelowFloor, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sell_adjust_changes_down_to_market() {
+        // 当前 900，现价 800 → 降价跟到现价平。
+        match plan_sell_adjust(900, 800, 0) {
+            SellAdjustAction::Change { target_fen, current_fen } => {
+                assert_eq!(target_fen, 800);
+                assert_eq!(current_fen, 900);
+            }
+            other => panic!("expected Change, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sell_adjust_keeps_own_lower_listing() {
+        // 当前 700 已低于现价 800 → 保持，不主动提价。
+        match plan_sell_adjust(700, 800, 0) {
+            SellAdjustAction::KeepOwn { target_fen, current_fen } => {
+                assert_eq!(target_fen, 800);
+                assert_eq!(current_fen, 700);
+            }
+            other => panic!("expected KeepOwn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn sell_adjust_same_price_no_change() {
+        assert_eq!(
+            plan_sell_adjust(800, 800, 0),
+            SellAdjustAction::Same { target_fen: 800 }
+        );
+    }
+
+    #[test]
+    fn sell_adjust_at_floor_is_allowed() {
+        // 现价正好等于底价 → 不低于底价，允许跟价。
+        match plan_sell_adjust(900, 800, 800) {
+            SellAdjustAction::Change { target_fen, .. } => assert_eq!(target_fen, 800),
+            other => panic!("expected Change, got {:?}", other),
+        }
     }
 }

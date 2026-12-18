@@ -18,6 +18,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::buff_login::{BuffLoginManager, LoginStatus};
+use crate::bufforder;
 use crate::buffscan;
 use crate::center::{self, CenterReport};
 use crate::dict;
@@ -113,9 +114,38 @@ pub struct HistoryQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SellOrderQuery {
+    pub account_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplySellOrdersInput {
+    pub orders: Vec<bufforder::ApplyOrderInput>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DictSyncInput {
     /// 强制重新下载（忽略本地 sha256 比对）。
     pub force: Option<bool>,
+}
+
+/// 策略全局配置保存入参（金额单位为元；后端换算为分落库）。
+#[derive(Debug, Deserialize)]
+pub struct StrategyConfigInput {
+    /// 策略档标签：conservative / balanced / aggressive；空表示沿用当前。
+    pub profile: Option<String>,
+    /// 全局默认最低卖价（元）；空或 0 表示不限。
+    pub default_floor_yuan: Option<f64>,
+    /// 全局默认最高买价（元）；空或 0 表示不限。
+    pub default_ceiling_yuan: Option<f64>,
+}
+
+/// 单件底价 / 上限保存入参（金额单位为元；0 或空表示该侧继承全局默认）。
+#[derive(Debug, Deserialize)]
+pub struct PriceLimitInput {
+    pub hashname: String,
+    pub floor_yuan: Option<f64>,
+    pub ceiling_yuan: Option<f64>,
 }
 
 /// Config key for the UI language preference (stored locally in SQLite).
@@ -134,6 +164,58 @@ fn resolve_usd_rate(store: &LocalAccountStore) -> f64 {
             .filter(|r| *r > 0.0)
             .unwrap_or(strategy::DEFAULT_USD_RATE),
         _ => strategy::DEFAULT_USD_RATE,
+    }
+}
+
+/// 策略全局配置键：策略档标签、全局默认底价 / 上限（人民币分）。
+const STRATEGY_PROFILE_KEY: &str = "strategy_profile";
+const DEFAULT_FLOOR_KEY: &str = "default_floor_fen";
+const DEFAULT_CEILING_KEY: &str = "default_ceiling_fen";
+
+/// 策略全局配置（本地，不上传中心）。金额存储为分，元仅用于展示。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StrategyConfigView {
+    pub profile: String,
+    pub default_floor_fen: i64,
+    pub default_ceiling_fen: i64,
+    pub default_floor_yuan: f64,
+    pub default_ceiling_yuan: f64,
+}
+
+fn read_fen_config(store: &LocalAccountStore, key: &str) -> i64 {
+    match store.get_config(key) {
+        Ok(Some(v)) => v.parse::<i64>().ok().unwrap_or(0).max(0),
+        _ => 0,
+    }
+}
+
+fn read_strategy_config(store: &LocalAccountStore) -> StrategyConfigView {
+    let profile = store
+        .get_config(STRATEGY_PROFILE_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let default_floor_fen = read_fen_config(store, DEFAULT_FLOOR_KEY);
+    let default_ceiling_fen = read_fen_config(store, DEFAULT_CEILING_KEY);
+    StrategyConfigView {
+        profile,
+        default_floor_fen,
+        default_ceiling_fen,
+        default_floor_yuan: svcbase::fen_to_yuan(default_floor_fen),
+        default_ceiling_yuan: svcbase::fen_to_yuan(default_ceiling_fen),
+    }
+}
+
+/// 解析单件有效限制：单件为 0（未覆盖）时继承全局默认。
+fn resolve_price_limits(
+    store: &LocalAccountStore,
+    hashname: &str,
+    global: &StrategyConfigView,
+) -> strategy::PriceLimits {
+    let (pf, pc) = store.get_price_limit(hashname).unwrap_or((0, 0));
+    strategy::PriceLimits {
+        floor_fen: if pf > 0 { pf } else { global.default_floor_fen },
+        ceiling_fen: if pc > 0 { pc } else { global.default_ceiling_fen },
     }
 }
 
@@ -184,6 +266,27 @@ pub fn router(
         .route("/api/inventory/price-all", post(price_all_inventory))
         .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/strategy", get(list_strategy))
+        .route(
+            "/api/strategy/config",
+            get(get_strategy_config).post(save_strategy_config),
+        )
+        .route(
+            "/api/strategy/limits",
+            get(list_price_limits).post(save_price_limit),
+        )
+        .route("/api/sell-orders", get(list_sell_orders))
+        .route(
+            "/api/accounts/:id/sell-orders/refresh",
+            post(refresh_sell_orders),
+        )
+        .route(
+            "/api/accounts/:id/sell-orders/plan",
+            get(plan_sell_orders),
+        )
+        .route(
+            "/api/accounts/:id/sell-orders/apply",
+            post(apply_sell_orders),
+        )
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
         .route("/api/price/status", get(price_status))
@@ -614,6 +717,9 @@ fn persist_strategy(store: &LocalAccountStore, result: &DecisionResult) {
         b2s: result.b2s,
         cost: result.cost,
         direction: direction.to_string(),
+        buy_price: result.buy_price,
+        below_floor: result.below_floor,
+        above_ceiling: result.above_ceiling,
     };
     let _ = store.upsert_strategy(&record, result.cooldown_hours);
 }
@@ -622,6 +728,142 @@ fn persist_strategy(store: &LocalAccountStore, result: &DecisionResult) {
 async fn list_strategy(State(st): State<AppState>) -> Response {
     match st.store.list_strategy() {
         Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 读取本地在售单快照（可选按账号过滤）。
+async fn list_sell_orders(
+    State(st): State<AppState>,
+    Query(q): Query<SellOrderQuery>,
+) -> Response {
+    match bufforder::list_sell_orders(&st.store, q.account_id) {
+        Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 在售单改价计划预览（只读：逐条取公开现价并本地判定，不发起改价写请求）。
+async fn plan_sell_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    let cfg = read_strategy_config(&st.store);
+    match bufforder::plan_sell_orders(&st.store, id, cfg.default_floor_fen).await {
+        Ok(plans) => Json(serde_json::json!({ "ok": true, "items": plans })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("改价计划生成失败: {e}")))
+            .into_response(),
+    }
+}
+
+/// 一键批量改价：仅对前端勾选、且计划判定为需改价的条目逐条改价，逐条回写结果。
+/// 由用户在本机点按钮触发，后端不自动重跑。
+async fn apply_sell_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ApplySellOrdersInput>,
+) -> Response {
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+    if input.orders.is_empty() {
+        return (StatusCode::BAD_REQUEST, msg(false, "未选择要改价的在售单")).into_response();
+    }
+    let results = bufforder::apply_sell_orders(&st.store, id, &input.orders).await;
+    let ok_count = results.iter().filter(|r| r.ok).count();
+    Json(serde_json::json!({
+        "ok": true,
+        "results": results,
+        "ok_count": ok_count,
+        "total": results.len(),
+    }))
+    .into_response()
+}
+
+/// 拉取指定账号的在架在售单并落库（只读前置，不发起改价 / 上架）。
+async fn refresh_sell_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+    match bufforder::refresh_sell_orders(&st.store, id).await {
+        Ok(count) => Json(serde_json::json!({
+            "ok": true,
+            "message": format!("已读取 {} 条在售单", count),
+            "count": count,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("在售单读取失败: {e}")))
+            .into_response(),
+    }
+}
+
+/// 读取策略全局配置（全局默认底价 / 上限，本地保存）。
+async fn get_strategy_config(State(st): State<AppState>) -> Response {
+    let cfg = read_strategy_config(&st.store);
+    Json(serde_json::json!({ "ok": true, "config": cfg })).into_response()
+}
+
+/// 保存策略全局配置。金额入参为元，后端换算为分落库；空 / 0 表示该侧不限。
+async fn save_strategy_config(
+    State(st): State<AppState>,
+    Json(input): Json<StrategyConfigInput>,
+) -> Response {
+    if let Some(profile) = input.profile {
+        let p = profile.trim().to_string();
+        if let Err(e) = st.store.set_config(STRATEGY_PROFILE_KEY, &p) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+        }
+    }
+    if let Some(floor) = input.default_floor_yuan {
+        let fen = svcbase::yuan_to_fen(floor.max(0.0));
+        if let Err(e) = st.store.set_config(DEFAULT_FLOOR_KEY, &fen.to_string()) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+        }
+    }
+    if let Some(ceiling) = input.default_ceiling_yuan {
+        let fen = svcbase::yuan_to_fen(ceiling.max(0.0));
+        if let Err(e) = st.store.set_config(DEFAULT_CEILING_KEY, &fen.to_string()) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
+        }
+    }
+    let cfg = read_strategy_config(&st.store);
+    Json(serde_json::json!({ "ok": true, "config": cfg })).into_response()
+}
+
+/// 列出单件底价 / 上限覆盖。
+async fn list_price_limits(State(st): State<AppState>) -> Response {
+    match st.store.list_price_limits() {
+        Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 保存单件底价 / 上限覆盖；两侧都为 0 时清除该件覆盖（继承全局默认）。
+async fn save_price_limit(
+    State(st): State<AppState>,
+    Json(input): Json<PriceLimitInput>,
+) -> Response {
+    let name = input.hashname.trim().to_string();
+    if name.is_empty() {
+        return (StatusCode::BAD_REQUEST, msg(false, "饰品名称为空")).into_response();
+    }
+    let floor = input
+        .floor_yuan
+        .map(|v| svcbase::yuan_to_fen(v.max(0.0)))
+        .unwrap_or(0);
+    let ceiling = input
+        .ceiling_yuan
+        .map(|v| svcbase::yuan_to_fen(v.max(0.0)))
+        .unwrap_or(0);
+    match st.store.set_price_limit(&name, floor, ceiling) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "message": "单件限制已保存" })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
@@ -667,6 +909,7 @@ async fn price_all_inventory(
         }
     }
     let total = work.len();
+    let global_config = read_strategy_config(&st.store);
 
     {
         let mut prog = st.price_progress.lock().unwrap();
@@ -828,7 +1071,8 @@ async fn price_all_inventory(
             buff_buy_num: buffbuynum,
             buyrmb: 0,
         };
-        let result = strategy::decide(&quote, rate);
+        let limits = resolve_price_limits(&st.store, &name, &global_config);
+        let result = strategy::decide_with_limits(&quote, rate, limits);
         persist_strategy(&st.store, &result);
 
         item_reports.push(serde_json::json!({

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use chrono::{FixedOffset, Utc};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use steam_login::{AccountCredential, AccountStore};
 
 use crate::scansteam::SteamPriceResult;
@@ -226,8 +226,51 @@ pub struct StrategyRecord {
     pub cost: i64,
     /// sell_steam / sell_buff / skip。
     pub direction: String,
+    /// 买入参考价（人民币分）。
+    pub buy_price: i64,
+    /// 建议卖价低于客户底价 → 不建议挂出。
+    pub below_floor: bool,
+    /// 买入参考价高于客户上限 → 不建议买。
+    pub above_ceiling: bool,
 }
 
+/// 单件饰品的底价 / 上限覆盖（人民币分；0 = 继承全局默认）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct PriceLimitView {
+    pub hashname: String,
+    pub floor_fen: i64,
+    pub ceiling_fen: i64,
+}
+
+/// 本机 BUFF 在架在售单快照（人民币分）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SellOrderRecord {
+    pub buff_order_id: String,
+    pub account_id: i64,
+    pub suser: String,
+    pub assetid: String,
+    pub buffid: i64,
+    pub market_hash_name: String,
+    pub buff_sell_price: i64,
+    pub buff_income: i64,
+    pub num: i64,
+    pub uptime: String,
+}
+
+fn read_sell_order_row(r: &Row<'_>) -> rusqlite::Result<SellOrderRecord> {
+    Ok(SellOrderRecord {
+        buff_order_id: r.get(0)?,
+        account_id: r.get(1)?,
+        suser: r.get(2)?,
+        assetid: r.get(3)?,
+        buffid: r.get(4)?,
+        market_hash_name: r.get(5)?,
+        buff_sell_price: r.get(6)?,
+        buff_income: r.get(7)?,
+        num: r.get(8)?,
+        uptime: r.get(9)?,
+    })
+}
 /// 本地价格快照状态（供前端展示缓存版本与覆盖情况）。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BasicStatus {
@@ -277,6 +320,8 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/item_dict.sql"),
             include_str!("../../../sqlfile/openscan/steam_item_basic.sql"),
             include_str!("../../../sqlfile/openscan/steam_strategy_holding.sql"),
+            include_str!("../../../sqlfile/openscan/strategy_price_limit.sql"),
+            include_str!("../../../sqlfile/openscan/buff_order_selling.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -438,6 +483,14 @@ impl LocalAccountStore {
             out.push(row.map_err(|e| format!("failed to read account row: {}", e))?);
         }
         Ok(out)
+    }
+
+    /// 按本地账号行 id 取账号视图（含登录名、是否绑定 BUFF Cookie 等）。
+    pub fn account_view(&self, id: i64) -> Result<AccountView, String> {
+        self.list()?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| format!("account id {} not found", id))
     }
 
     /// Whether an account with the same login name already exists (重复绑定校验).
@@ -1289,6 +1342,33 @@ impl LocalAccountStore {
         .map_err(|e| format!("failed to lookup dict: {}", e))
     }
 
+    /// 按 BUFF 商品 id 反查字典条目（名称缺失时回填）。
+    pub fn dict_lookup_by_buffid(&self, buffid: i64) -> Result<Option<DictEntry>, String> {
+        if buffid <= 0 {
+            return Ok(None);
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT market_hash_name, cname, buffid, gameid, kind
+             FROM item_dict WHERE buffid = ?1 LIMIT 1",
+            params![buffid],
+            |r| {
+                Ok(DictEntry {
+                    market_hash_name: r.get(0)?,
+                    cname: r.get(1)?,
+                    buffid: r.get(2)?,
+                    gameid: r.get(3)?,
+                    kind: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("failed to lookup dict by buffid: {}", e))
+    }
+
     /// 本地字典状态（条数、覆盖、版本）。
     pub fn dict_status(&self) -> Result<DictStatus, String> {
         let conn = self
@@ -1490,6 +1570,9 @@ impl LocalAccountStore {
             "s2b": rec.s2b,
             "b2s": rec.b2s,
             "cost": rec.cost,
+            "buy_price": rec.buy_price,
+            "below_floor": rec.below_floor,
+            "above_ceiling": rec.above_ceiling,
         }))
         .unwrap_or_default();
         let id = format!("{}:{}", rec.algorithm, rec.hashname);
@@ -1558,12 +1641,180 @@ impl LocalAccountStore {
                     b2s: pick("b2s", 0.0),
                     cost: info.get("cost").and_then(|v| v.as_i64()).unwrap_or(0),
                     direction: info.get("direction").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    buy_price: info.get("buy_price").and_then(|v| v.as_i64()).unwrap_or(0),
+                    below_floor: info.get("below_floor").and_then(|v| v.as_bool()).unwrap_or(false),
+                    above_ceiling: info.get("above_ceiling").and_then(|v| v.as_bool()).unwrap_or(false),
                 })
             })
             .map_err(|e| format!("failed to query strategy: {}", e))?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|e| format!("failed to read strategy row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 读取单件底价 / 上限覆盖（人民币分）；无记录时两侧均为 0（继承全局默认）。
+    pub fn get_price_limit(&self, hashname: &str) -> Result<(i64, i64), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let row = conn
+            .query_row(
+                "SELECT floor_fen, ceiling_fen FROM strategy_price_limit WHERE hashname = ?1",
+                params![hashname],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("failed to read price limit: {}", e))?;
+        Ok(row.unwrap_or((0, 0)))
+    }
+
+    /// 保存（或清除）单件底价 / 上限覆盖。传入 0 表示该侧继承全局默认；
+    /// 两侧都为 0 时删除该单件记录，避免脏数据。
+    pub fn set_price_limit(
+        &self,
+        hashname: &str,
+        floor_fen: i64,
+        ceiling_fen: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let floor_fen = floor_fen.max(0);
+        let ceiling_fen = ceiling_fen.max(0);
+        if floor_fen == 0 && ceiling_fen == 0 {
+            conn.execute(
+                "DELETE FROM strategy_price_limit WHERE hashname = ?1",
+                params![hashname],
+            )
+            .map_err(|e| format!("failed to clear price limit: {}", e))?;
+            return Ok(());
+        }
+        let now = now_str();
+        conn.execute(
+            "INSERT INTO strategy_price_limit (hashname, floor_fen, ceiling_fen, uptime)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(hashname) DO UPDATE SET
+                floor_fen = excluded.floor_fen,
+                ceiling_fen = excluded.ceiling_fen,
+                uptime = excluded.uptime",
+            params![hashname, floor_fen, ceiling_fen, now],
+        )
+        .map_err(|e| format!("failed to save price limit: {}", e))?;
+        Ok(())
+    }
+
+    /// 列出全部单件底价 / 上限覆盖。
+    pub fn list_price_limits(&self) -> Result<Vec<PriceLimitView>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT hashname, floor_fen, ceiling_fen FROM strategy_price_limit
+                 ORDER BY hashname ASC",
+            )
+            .map_err(|e| format!("failed to prepare price limit query: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PriceLimitView {
+                    hashname: r.get(0)?,
+                    floor_fen: r.get(1)?,
+                    ceiling_fen: r.get(2)?,
+                })
+            })
+            .map_err(|e| format!("failed to query price limits: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read price limit row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 取指定账号的 BUFF Cookie 明文（仅本机用于本机订单读取/执行；不回显前端）。
+    pub fn buff_cookie_by_id(&self, id: i64) -> Result<String, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT cookiebuff FROM steam_user_trade WHERE id = ?1",
+            params![id],
+            |r| r.get::<_, String>(0),
+        )
+        .map_err(|e| format!("account id {} not found: {}", id, e))
+    }
+
+    /// 用远程快照替换某账号的在售单（先清后插，快照语义；远端已取消的单本地一并移除）。
+    pub fn replace_sell_orders(
+        &self,
+        account_id: i64,
+        suser: &str,
+        orders: &[SellOrderRecord],
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        conn.execute(
+            "DELETE FROM buff_order_selling WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("failed to clear sell orders: {}", e))?;
+        for o in orders {
+            conn.execute(
+                "INSERT INTO buff_order_selling
+                    (buff_order_id, account_id, suser, assetid, buffid, market_hash_name,
+                     buff_sell_price, buff_income, num, uptime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    o.buff_order_id, account_id, suser, o.assetid, o.buffid,
+                    o.market_hash_name, o.buff_sell_price, o.buff_income, o.num, now
+                ],
+            )
+            .map_err(|e| format!("failed to insert sell order: {}", e))?;
+        }
+        Ok(())
+    }
+
+    /// 列出在售单；`account_id` 为 None 时返回全部。
+    pub fn list_sell_orders(&self, account_id: Option<i64>) -> Result<Vec<SellOrderRecord>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = match account_id {
+            Some(_) => conn
+                .prepare(
+                    "SELECT buff_order_id, account_id, suser, assetid, buffid, market_hash_name,
+                            buff_sell_price, buff_income, num, uptime
+                     FROM buff_order_selling WHERE account_id = ?1 ORDER BY buff_sell_price ASC",
+                )
+                .map_err(|e| format!("failed to prepare sell orders query: {}", e))?,
+            None => conn
+                .prepare(
+                    "SELECT buff_order_id, account_id, suser, assetid, buffid, market_hash_name,
+                            buff_sell_price, buff_income, num, uptime
+                     FROM buff_order_selling ORDER BY account_id, buff_sell_price ASC",
+                )
+                .map_err(|e| format!("failed to prepare sell orders query: {}", e))?,
+        };
+        let rows = match account_id {
+            Some(id) => stmt
+                .query_map(params![id], read_sell_order_row)
+                .map_err(|e| format!("failed to query sell orders: {}", e))?,
+            None => stmt
+                .query_map([], read_sell_order_row)
+                .map_err(|e| format!("failed to query sell orders: {}", e))?,
+        };
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read sell order row: {}", e))?);
         }
         Ok(out)
     }
@@ -1921,6 +2172,9 @@ mod tests {
             b2s: 5.0,
             cost: 500,
             direction: "sell_buff".into(),
+            buy_price: 0,
+            below_floor: false,
+            above_ceiling: false,
         };
         store.upsert_strategy(&rec, 48).unwrap();
         store.upsert_strategy(&rec, 48).unwrap(); // 幂等：同一 (algorithm, hashname) 累加 runcount
