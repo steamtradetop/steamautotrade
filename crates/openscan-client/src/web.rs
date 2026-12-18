@@ -672,7 +672,7 @@ async fn price_all_inventory(
                     q.steambuy,
                 );
                 // Persist the daily snapshot the same way the single lookup does.
-                let _ = st.store.save_price_history(appid, &name, &q);
+                let _ = st.store.save_price_history(&name, &q);
                 steamsell = q.steamsell;
                 steambuy = q.steambuy;
                 if q.steamsell > 0 {
@@ -707,6 +707,17 @@ async fn price_all_inventory(
                 bq.buyprice_fen,
                 bq.sellnum,
                 bq.buynum,
+            );
+            // 落 BUFF 当日历史（对齐 buff_item_history，一件每天一行，累积当天极值）。
+            let _ = st.store.save_buff_history(
+                appid,
+                &name,
+                bq.buffid,
+                bq.sellprice_fen,
+                bq.buyprice_fen,
+                bq.sellnum,
+                bq.buynum,
+                bq.steam_price_cny_fen,
             );
             buffsell = bq.sellprice_fen;
             buffbuy = bq.buyprice_fen;
@@ -855,7 +866,7 @@ async fn orderbook_lookup(
             // must not invalidate the successful lookup.
             let _ = st
                 .store
-                .save_price_history(appid, params.market_hash_name.trim(), &outcome.quote);
+                .save_price_history(params.market_hash_name.trim(), &outcome.quote);
             Json(serde_json::to_value(&outcome).unwrap_or_default()).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
@@ -870,7 +881,19 @@ async fn buff_lookup(
 ) -> Response {
     let appid = params.appid.unwrap_or(scansteam::DEFAULT_APPID);
     match buffscan::lookup_by_name(&st.store, &params.market_hash_name, appid).await {
-        Ok(quote) => Json(quote).into_response(),
+        Ok(quote) => {
+            let _ = st.store.save_buff_history(
+                appid,
+                params.market_hash_name.trim(),
+                quote.buffid,
+                quote.sellprice_fen,
+                quote.buyprice_fen,
+                quote.sellnum,
+                quote.buynum,
+                quote.steam_price_cny_fen,
+            );
+            Json(quote).into_response()
+        }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }

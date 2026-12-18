@@ -134,6 +134,21 @@ pub struct PriceHistoryRow {
     pub onbuynum: i64,
 }
 
+/// One daily BUFF history row (local SQLite; CNY fen). 字段对齐 `buff_item_history`。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BuffHistoryRow {
+    pub ddate: String,
+    pub hashname: String,
+    pub sellprice: i64,
+    pub sellpricemax: i64,
+    pub sellpricemin: i64,
+    pub sellnum: i64,
+    pub buyprice: i64,
+    pub buypricemax: i64,
+    pub buypricemin: i64,
+    pub buynum: i64,
+}
+
 /// 本地字典条目（marketHashName ↔ buffid / 中文名）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct DictEntry {
@@ -174,6 +189,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/inventory_summary.sql"),
             include_str!("../../../sqlfile/openscan/inventory_item.sql"),
             include_str!("../../../sqlfile/openscan/steam_item_history.sql"),
+            include_str!("../../../sqlfile/openscan/buff_item_history.sql"),
             include_str!("../../../sqlfile/openscan/item_dict.sql"),
         ];
         for ddl in schema_files {
@@ -809,7 +825,6 @@ impl LocalAccountStore {
     /// 表结构与中心 `steam_item_history` 对齐，便于后续同步。
     pub fn save_price_history(
         &self,
-        gameid: i64,
         hashname: &str,
         r: &SteamPriceResult,
     ) -> Result<(), String> {
@@ -863,16 +878,15 @@ impl LocalAccountStore {
         let id = format!("{}:{}", today, hashname);
         conn.execute(
             "INSERT INTO steam_item_history (
-                id, cid, ddate, hashname, gameid, onsalenum, onbuynum,
+                id, cid, ddate, hashname, onsalenum, onbuynum,
                 steambuymax, steambuymin, steamsellmax, steamsellmin,
                 steambuy2, steambuy3, steamsell2, steamsell3,
                 steambuynum, steambuynum2, steambuynum3,
                 steamsellnum, steamsellnum2, steamsellnum3,
                 sellmax, sellmin, sellnum, isdown, upby, uptime, idpk,
                 remark, remark2, remark3, remark4, remark5, remark6
-             ) VALUES (?1,'',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,0,0,0,0,'scansteam',?21,0,'','','','','','')
+             ) VALUES (?1,'',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,0,0,0,0,'scansteam',?20,0,'','','','','','')
              ON CONFLICT(hashname, ddate) DO UPDATE SET
-                gameid = excluded.gameid,
                 onsalenum = excluded.onsalenum, onbuynum = excluded.onbuynum,
                 steambuymax = excluded.steambuymax, steambuymin = excluded.steambuymin,
                 steamsellmax = excluded.steamsellmax, steamsellmin = excluded.steamsellmin,
@@ -884,7 +898,7 @@ impl LocalAccountStore {
                 steamsellnum3 = excluded.steamsellnum3,
                 uptime = excluded.uptime",
             params![
-                id, today, hashname, gameid,
+                id, today, hashname,
                 r.onsalenum, r.onbuynum,
                 bmax, bmin, smax, smin,
                 r.steambuy2, r.steambuy3, r.steamsell2, r.steamsell3,
@@ -895,6 +909,123 @@ impl LocalAccountStore {
         )
         .map_err(|e| format!("failed to save price history: {}", e))?;
         Ok(())
+    }
+
+    /// Persist one BUFF daily snapshot to the local BUFF history.
+    ///
+    /// 一件每天一行（`UNIQUE(hashname, ddate)`）；在售/求购当天最高最低按重复扫描累积，
+    /// 表结构与中心 `buff_item_history` 对齐，便于后续同步。价格为人民币分。
+    pub fn save_buff_history(
+        &self,
+        appid: i64,
+        hashname: &str,
+        buffid: i64,
+        sellprice_fen: i64,
+        buyprice_fen: i64,
+        sellnum: i64,
+        buynum: i64,
+        steampricecny: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let today = today_cn();
+        let ts = now_str();
+
+        let existing: Option<(i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT sellpricemax, sellpricemin, buypricemax, buypricemin
+                 FROM buff_item_history WHERE hashname = ?1 AND ddate = ?2",
+                params![hashname, today],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|e| format!("failed to read buff history: {}", e))?;
+
+        let (smax, smin, bmax, bmin) = match existing {
+            Some((osmax, osmin, obmax, obmin)) => {
+                let smax = if sellprice_fen > 0 { osmax.max(sellprice_fen) } else { osmax };
+                let smin = if sellprice_fen > 0 && (osmin == 0 || sellprice_fen < osmin) {
+                    sellprice_fen
+                } else {
+                    osmin
+                };
+                let bmax = if buyprice_fen > 0 { obmax.max(buyprice_fen) } else { obmax };
+                let bmin = if buyprice_fen > 0 && (obmin == 0 || buyprice_fen < obmin) {
+                    buyprice_fen
+                } else {
+                    obmin
+                };
+                (smax, smin, bmax, bmin)
+            }
+            None => (sellprice_fen, sellprice_fen, buyprice_fen, buyprice_fen),
+        };
+
+        let id = format!("{}:{}", today, hashname);
+        conn.execute(
+            "INSERT INTO buff_item_history (
+                id, cid, ddate, hashname, buffid, appid,
+                rentprice, rentpricemax, rentpricemin, rentnum,
+                sellprice, sellpricemax, sellpricemin, sellnum,
+                buyprice, buypricemax, buypricemin, buynum,
+                steamprice, steampricecny, isdown, upby, uptime,
+                remark, remark2, remark3, remark4, remark5, remark6
+             ) VALUES (?1,'',?2,?3,?4,?5, 0,0,0,0, ?6,?7,?8,?9, ?10,?11,?12,?13, 0,?14,0,'buffscan',?15, '','','','','','')
+             ON CONFLICT(hashname, ddate) DO UPDATE SET
+                buffid = excluded.buffid, appid = excluded.appid,
+                sellprice = excluded.sellprice, sellpricemax = excluded.sellpricemax,
+                sellpricemin = excluded.sellpricemin, sellnum = excluded.sellnum,
+                buyprice = excluded.buyprice, buypricemax = excluded.buypricemax,
+                buypricemin = excluded.buypricemin, buynum = excluded.buynum,
+                steampricecny = excluded.steampricecny, uptime = excluded.uptime",
+            params![
+                id, today, hashname, buffid, appid,
+                sellprice_fen, smax, smin, sellnum,
+                buyprice_fen, bmax, bmin, buynum,
+                steampricecny, ts,
+            ],
+        )
+        .map_err(|e| format!("failed to save buff history: {}", e))?;
+        Ok(())
+    }
+
+    /// Recent daily BUFF history for one item, newest first.
+    pub fn buff_history(
+        &self,
+        hashname: &str,
+        limit: i64,
+    ) -> Result<Vec<BuffHistoryRow>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT ddate, hashname, sellprice, sellpricemax, sellpricemin, sellnum, buyprice, buypricemax, buypricemin, buynum FROM buff_item_history WHERE hashname = ?1 ORDER BY ddate DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("failed to prepare buff history query: {}", e))?;
+        let rows = stmt
+            .query_map(params![hashname, limit], |row| {
+                Ok(BuffHistoryRow {
+                    ddate: row.get(0)?,
+                    hashname: row.get(1)?,
+                    sellprice: row.get(2)?,
+                    sellpricemax: row.get(3)?,
+                    sellpricemin: row.get(4)?,
+                    sellnum: row.get(5)?,
+                    buyprice: row.get(6)?,
+                    buypricemax: row.get(7)?,
+                    buypricemin: row.get(8)?,
+                    buynum: row.get(9)?,
+                })
+            })
+            .map_err(|e| format!("failed to query buff history: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read buff history row: {}", e))?);
+        }
+        Ok(out)
     }
 
     /// Recent daily history for one item, newest first.
@@ -1314,7 +1445,7 @@ mod tests {
             onbuynum: 9370,
             ..Default::default()
         };
-        store.save_price_history(730, hashname, &first).unwrap();
+        store.save_price_history(hashname, &first).unwrap();
 
         let second = SteamPriceResult {
             steambuy: 71,
@@ -1325,7 +1456,7 @@ mod tests {
             onbuynum: 9400,
             ..Default::default()
         };
-        store.save_price_history(730, hashname, &second).unwrap();
+        store.save_price_history(hashname, &second).unwrap();
 
         let rows = store.price_history(hashname, 30).unwrap();
         // One row per item per day.
@@ -1338,5 +1469,31 @@ mod tests {
         assert_eq!(row.steamsellmin, 64);
         assert_eq!(row.onsalenum, 180);
         assert_eq!(row.onbuynum, 9400);
+    }
+
+    #[test]
+    fn buff_history_one_row_per_day_with_day_extremes() {
+        let store = mem_store("buff_history");
+        let hashname = "PP-Bizon | Candy Apple (Factory New)";
+
+        store
+            .save_buff_history(730, hashname, 12345, 7600, 7200, 9, 4, 0)
+            .unwrap();
+        store
+            .save_buff_history(730, hashname, 12345, 7000, 7500, 7, 6, 0)
+            .unwrap();
+
+        let rows = store.buff_history(hashname, 30).unwrap();
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        // 当前价取第二次；当天极值跨两次扫描累积。
+        assert_eq!(row.sellprice, 7000);
+        assert_eq!(row.sellpricemax, 7600);
+        assert_eq!(row.sellpricemin, 7000);
+        assert_eq!(row.buyprice, 7500);
+        assert_eq!(row.buypricemax, 7500);
+        assert_eq!(row.buypricemin, 7200);
+        assert_eq!(row.sellnum, 7);
+        assert_eq!(row.buynum, 6);
     }
 }
