@@ -113,6 +113,33 @@ pub struct PriceHistoryRow {
     pub onbuynum: i64,
 }
 
+/// 本地字典条目（marketHashName ↔ buffid / 中文名）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct DictEntry {
+    pub market_hash_name: String,
+    pub cname: String,
+    pub buffid: i64,
+    pub gameid: i64,
+    pub kind: String,
+}
+
+/// 本地字典状态（供前端展示字典版本与覆盖情况）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DictStatus {
+    /// 本地字典条目总数。
+    pub count: i64,
+    /// 含 BUFF 商品 id 的条目数。
+    pub buff_count: i64,
+    /// 快照版本号（manifest.version）。
+    pub version: i64,
+    /// 快照日期（YYYY-MM-DD）。
+    pub date: String,
+    /// 本地记录的快照 sha256。
+    pub sha256: String,
+    /// 最近一次同步时间。
+    pub synced_at: String,
+}
+
 impl LocalAccountStore {
     /// Open (or create) the local database and ensure the schema exists.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, String> {
@@ -126,6 +153,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/inventory_summary.sql"),
             include_str!("../../../sqlfile/openscan/inventory_item.sql"),
             include_str!("../../../sqlfile/openscan/steam_item_history.sql"),
+            include_str!("../../../sqlfile/openscan/item_dict.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -872,6 +900,130 @@ impl LocalAccountStore {
         )
         .map_err(|e| format!("failed to mark inventory error: {}", e))?;
         Ok(())
+    }
+
+    /// 用新快照整体替换本地字典（事务：清空后批量写入），并记录版本/校验信息。
+    pub fn dict_replace(
+        &self,
+        entries: &[DictEntry],
+        version: i64,
+        date: &str,
+        sha256: &str,
+    ) -> Result<(), String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start dict tx: {}", e))?;
+        let ts = now_str();
+
+        tx.execute("DELETE FROM item_dict", [])
+            .map_err(|e| format!("failed to clear item_dict: {}", e))?;
+        for e in entries {
+            tx.execute(
+                "INSERT INTO item_dict (market_hash_name, cname, buffid, gameid, kind, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    e.market_hash_name,
+                    e.cname,
+                    e.buffid,
+                    e.gameid,
+                    e.kind,
+                    ts
+                ],
+            )
+            .map_err(|err| format!("failed to insert dict entry '{}': {}", e.market_hash_name, err))?;
+        }
+
+        tx.execute(
+            "INSERT INTO app_config (key, value) VALUES ('dict_version', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![version.to_string()],
+        )
+        .map_err(|e| format!("failed to save dict_version: {}", e))?;
+        tx.execute(
+            "INSERT INTO app_config (key, value) VALUES ('dict_date', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![date],
+        )
+        .map_err(|e| format!("failed to save dict_date: {}", e))?;
+        tx.execute(
+            "INSERT INTO app_config (key, value) VALUES ('dict_count', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![entries.len().to_string()],
+        )
+        .map_err(|e| format!("failed to save dict_count: {}", e))?;
+        tx.execute(
+            "INSERT INTO app_config (key, value) VALUES ('dict_sha256', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![sha256],
+        )
+        .map_err(|e| format!("failed to save dict_sha256: {}", e))?;
+        tx.execute(
+            "INSERT INTO app_config (key, value) VALUES ('dict_synced_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![ts],
+        )
+        .map_err(|e| format!("failed to save dict_synced_at: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("failed to commit dict tx: {}", e))
+    }
+
+    /// 按市场标准名查字典条目；无映射返回 `None`。
+    pub fn dict_lookup(&self, hashname: &str) -> Result<Option<DictEntry>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT market_hash_name, cname, buffid, gameid, kind
+             FROM item_dict WHERE market_hash_name = ?1",
+            params![hashname.trim()],
+            |r| {
+                Ok(DictEntry {
+                    market_hash_name: r.get(0)?,
+                    cname: r.get(1)?,
+                    buffid: r.get(2)?,
+                    gameid: r.get(3)?,
+                    kind: r.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("failed to lookup dict: {}", e))
+    }
+
+    /// 本地字典状态（条数、覆盖、版本）。
+    pub fn dict_status(&self) -> Result<DictStatus, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM item_dict", [], |r| r.get(0))
+            .unwrap_or(0);
+        let buff_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM item_dict WHERE buffid > 0", [], |r| r.get(0))
+            .unwrap_or(0);
+        let cfg = |k: &str| -> String {
+            conn.query_row("SELECT value FROM app_config WHERE key = ?1", params![k], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let version: i64 = cfg("dict_version").parse().unwrap_or(0);
+        Ok(DictStatus {
+            count,
+            buff_count,
+            version,
+            date: cfg("dict_date"),
+            sha256: cfg("dict_sha256"),
+            synced_at: cfg("dict_synced_at"),
+        })
     }
 }
 

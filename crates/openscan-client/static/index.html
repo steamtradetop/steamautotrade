@@ -267,6 +267,16 @@
         <div id="salt-msg" class="msg"></div>
       </div>
 
+      <div class="card">
+        <h2 data-i18n="h_dict"></h2>
+        <div class="row">
+          <button id="btn-dict-sync" data-i18n="btn_dict_sync"></button>
+        </div>
+        <div class="note" data-i18n="note_dict"></div>
+        <div id="dict-status" class="proxy-status"></div>
+        <div id="dict-msg" class="msg"></div>
+      </div>
+
     </section>
 
     <section id="page-about" class="page about" hidden>
@@ -380,6 +390,14 @@ const I18N = {
     btn_salt_save: 'Save salt', btn_salt_clear: 'Use derived default',
     note_salt_1: 'Current (active by default):', note_salt_2: 'A default is already active -- derived from your first account name, so it works with no setup and survives a reinstall / machine change. The salt is never preconfigured in this open-source client and is never uploaded. Only fill the box if you need a specific salt.',
     note_salt_3: 'Important: if your SDA was exported from another system, set the salt that system used to encrypt it — otherwise decryption will fail.',
+    h_dict: 'Item dictionary (BUFF mapping)', btn_dict_sync: 'Sync dictionary now',
+    note_dict: 'Downloads the latest name → BUFF item id snapshot from the release manifest, verifies SHA256 and stores it locally. Used to look up public BUFF prices without a BUFF login. No third-party account or key required.',
+    dict_status: 'Loaded: {n} items · {m} with BUFF id · version {v} · {date}',
+    dict_empty: 'Not synced yet — click the button above to download the dictionary.',
+    dict_sync_ing: 'Downloading manifest and snapshot, verifying and importing...',
+    dict_sync_ok: 'Dictionary updated: {n} items ({m} with BUFF id).',
+    dict_sync_already: 'Dictionary is already up to date.',
+    dict_fail: 'Dictionary sync failed: {e}',
     h_update: 'Software update', btn_update_check: 'Check for updates', btn_update_install: 'Update now & restart',
     note_update: 'The client checks once a day, and again when you open this page. When a newer release tag is found, it downloads, SHA256-verifies and restarts automatically — no manual download required.',
     update_current: 'Current version: {v}', update_latest: 'Latest version: {v} · published {time}',
@@ -483,6 +501,14 @@ const I18N = {
     h_salt: 'SDA salt（私有，仅本地）', lbl_salt: '你的 SDA salt（可选）', ph_salt: '仅当需要指定 salt 时才填写',    btn_salt_save: '保存 salt', btn_salt_clear: '使用派生默认值',
     note_salt_1: '当前（默认已启用）：', note_salt_2: '默认值已自动生效——根据第一个账号名派生，无需任何设置即可使用，重装或换电脑也能复现。这个开源客户端绝不预置你的私有 salt，也绝不上传。只有需要指定特定 salt 时才填写上面的框。',
     note_salt_3: '重要：如果你的 SDA 是从别的系统导出的，请把 salt 设成那个系统加密时用的值，否则解密会失败。',
+    h_dict: '饰品字典（BUFF 编号映射）', btn_dict_sync: '立即同步字典',
+    note_dict: '从发布清单下载最新的「名称 → BUFF 编号」快照，校验 SHA256 后存入本地。用于在不登录 BUFF 的情况下查询公开 BUFF 价格，无需注册任何第三方账号或 Key。',
+    dict_status: '已载入：{n} 条 · {m} 条含 BUFF 编号 · 版本 {v} · {date}',
+    dict_empty: '尚未同步 —— 点击上方按钮下载字典。',
+    dict_sync_ing: '正在下载清单与快照、校验并导入...',
+    dict_sync_ok: '字典已更新：{n} 条（{m} 条含 BUFF 编号）。',
+    dict_sync_already: '字典已是最新。',
+    dict_fail: '字典同步失败：{e}',
     h_update: '软件更新', btn_update_check: '检查更新', btn_update_install: '立即更新并重启',
     note_update: '客户端每天自动检查一次，打开本页时也会再查一次。发现新版会自动下载、校验 SHA256 并重启，无需手动下载。',
     update_current: '当前版本：{v}', update_latest: '最新版本：{v} · 发布于 {time}',
@@ -594,7 +620,7 @@ function refreshPageData(page) {
   switch (page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
-    case 'settings': loadSalt(); loadProxy(); break;
+    case 'settings': loadSalt(); loadProxy(); loadDict(); break;
     case 'about': checkUpdate(); break;
     default: break;
   }
@@ -1179,6 +1205,46 @@ async function loadSalt() {
   }
 }
 
+function renderDictStatus(d) {
+  const el = $('dict-status');
+  if (!d || !d.count) {
+    el.innerHTML = '<div>' + t('dict_empty') + '</div>';
+    return;
+  }
+  el.innerHTML = '<div>' + t('dict_status', {
+    n: d.count, m: d.buff_count, v: d.version, date: d.date || '-'
+  }) + '</div>';
+}
+
+async function loadDict() {
+  if (!isEnabled('settings')) return;
+  try {
+    renderDictStatus(await api('/api/dict/status'));
+  } catch (e) {
+    $('dict-status').innerHTML = '<div>' + t('dict_fail', {e: e.message}) + '</div>';
+  }
+}
+
+async function syncDict() {
+  const btn = $('btn-dict-sync');
+  btn.disabled = true;
+  setMsg($('dict-msg'), t('dict_sync_ing'), true);
+  try {
+    const res = await api('/api/dict/sync', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    renderDictStatus(res);
+    setMsg($('dict-msg'), res.state === 'already'
+      ? t('dict_sync_already')
+      : t('dict_sync_ok', {n: res.count, m: res.buff_count}), true);
+  } catch (e) {
+    setMsg($('dict-msg'), t('dict_fail', {e: e.message}), false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function saveSalt(value) {
   try {
     const res = await api('/api/salt', {
@@ -1458,6 +1524,7 @@ $('btn-proxy-save').onclick = () => {
 };
 $('btn-proxy-clear').onclick = () => saveProxy('', 'auto');
 $('btn-proxy-detect').onclick = loadProxy;
+$('btn-dict-sync').onclick = syncDict;
 $('btn-proxy-use-detected').onclick = () => {
   if (!PROXY_VIEW.recommended) { setMsg($('proxy-msg'), t('proxy_none'), false); return; }
   saveProxy(PROXY_VIEW.recommended, 'manual');

@@ -18,6 +18,7 @@ use steam_login::{
 use tower_http::services::ServeDir;
 
 use crate::buff_login::{BuffLoginManager, LoginStatus};
+use crate::dict;
 use crate::inventory;
 use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
@@ -107,6 +108,12 @@ pub struct HistoryQuery {
     pub days: Option<i64>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DictSyncInput {
+    /// 强制重新下载（忽略本地 sha256 比对）。
+    pub force: Option<bool>,
+}
+
 /// Config key for the UI language preference (stored locally in SQLite).
 const LANG_CONFIG_KEY: &str = "ui_lang";
 
@@ -161,6 +168,9 @@ pub fn router(
         .route("/api/lang", get(get_lang).post(set_lang))
         .route("/api/pricing/orderbook", get(orderbook_lookup))
         .route("/api/pricing/history", get(pricing_history))
+        .route("/api/dict/status", get(dict_status))
+        .route("/api/dict/sync", post(dict_sync))
+        .route("/api/dict/lookup", get(dict_lookup))
         .route(
             "/api/modules",
             get(list_modules),
@@ -811,6 +821,35 @@ async fn pricing_history(
     let days = params.days.unwrap_or(30).clamp(1, 365);
     match st.store.price_history(params.market_hash_name.trim(), days) {
         Ok(rows) => Json(rows).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 本地字典状态（条数、覆盖、版本），不发网络请求。
+async fn dict_status(State(st): State<AppState>) -> Response {
+    match dict::status(&st.store) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 拉取中心字典快照并落本地库；已是最新则跳过。
+async fn dict_sync(State(st): State<AppState>, Json(input): Json<DictSyncInput>) -> Response {
+    let force = input.force.unwrap_or(false);
+    match dict::sync(&st.store, force).await {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 按市场标准名查 BUFF 商品 id（无映射返回 null）。
+async fn dict_lookup(State(st): State<AppState>, Query(params): Query<OrderbookQuery>) -> Response {
+    match dict::lookup_buffid(&st.store, &params.market_hash_name) {
+        Ok(buffid) => Json(serde_json::json!({
+            "marketHashName": params.market_hash_name,
+            "buffid": buffid,
+        }))
+        .into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
