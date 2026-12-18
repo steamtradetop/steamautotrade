@@ -336,6 +336,7 @@
       <thead>
         <tr>
           <th data-i18n="th_item"></th><th data-i18n="th_price"></th>
+          <th data-i18n="th_buff"></th>
           <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
           <th data-i18n="th_marketable"></th>
         </tr>
@@ -911,14 +912,26 @@ async function showInventory(id) {
     const itbody = $('inventory-tbody');
     itbody.innerHTML = '';
     if (!data.items || !data.items.length) {
-      itbody.innerHTML = '<tr><td colspan="5" class="empty">' + t('msg_inv_empty') + '</td></tr>';
+      itbody.innerHTML = '<tr><td colspan="6" class="empty">' + t('msg_inv_empty') + '</td></tr>';
       return;
     }
     for (const item of data.items) {
+      const sell = Number(item.steamsell) || 0;
+      const buffSell = Number(item.sellprice_fen) || 0;
+      const buffBuy = Number(item.buffbuy_fen) || 0;
+      const buffSellNum = Number(item.buff_sell_num) || 0;
+      const buffBuyNum = Number(item.buff_buy_num) || 0;
+      const buffLines = [];
+      if (buffSell > 0) buffLines.push(t('lookup_buff_sell') + '：' + formatPrice(buffSell) +
+        (buffSellNum ? ' · ' + t('lookup_sell_count') + ' ' + buffSellNum : ''));
+      if (buffBuy > 0) buffLines.push(t('lookup_buff_buy') + '：' + formatPrice(buffBuy) +
+        (buffBuyNum ? ' · ' + t('lookup_buy_count') + ' ' + buffBuyNum : ''));
+      const buffCell = buffLines.length ? buffLines.join('<br>') : '-';
       const tr = document.createElement('tr');
       tr.innerHTML =
         '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
-        '<td>' + formatPrice(item.sellprice_fen) + '</td>' +
+        '<td>' + usd(sell) + '</td>' +
+        '<td>' + buffCell + '</td>' +
         '<td>' + item.amount + '</td>' +
         '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
         '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';
