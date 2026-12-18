@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use chrono::Local;
+use chrono::{FixedOffset, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use steam_login::{AccountCredential, AccountStore};
 
@@ -94,8 +94,24 @@ pub struct InventorySnapshot {
     pub items: Vec<InventoryItem>,
 }
 
+/// 中国时区 UTC+8 固定偏移。业务日期/时间戳一律按此时区，不跟随机器本地时区，
+/// 保证本地客户端与中心"今天"的边界一致（中心 Worker 也按 UTC+8 截日期）。
+fn cn_offset() -> FixedOffset {
+    FixedOffset::east_opt(8 * 3600).expect("+8h offset is valid")
+}
+
+/// 当前中国时区时间（UTC 时间换算到 UTC+8）。
+fn cn_now() -> chrono::DateTime<FixedOffset> {
+    Utc::now().with_timezone(&cn_offset())
+}
+
 fn now_str() -> String {
-    Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+    cn_now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// 今天的中国日期（YYYY-MM-DD），用于价格历史按天去重。
+fn today_cn() -> String {
+    cn_now().format("%Y-%m-%d").to_string()
 }
 
 /// One daily Steam price history row (local SQLite; USD cents).
@@ -801,7 +817,7 @@ impl LocalAccountStore {
             .conn
             .lock()
             .map_err(|e| format!("db lock poisoned: {}", e))?;
-        let today = Local::now().format("%Y-%m-%d").to_string();
+        let today = today_cn();
         let ts = now_str();
 
         let existing: Option<(i64, i64, i64, i64)> = conn
@@ -1128,6 +1144,13 @@ impl AccountStore for LocalAccountStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cn_timezone_is_fixed_utc_plus_8() {
+        // 业务日期/时间戳固定中国时区 +8，不跟随机器本地时区。
+        assert_eq!(cn_now().offset().local_minus_utc(), 8 * 3600);
+        assert_eq!(today_cn().len(), 10);
+    }
 
     fn mem_store(name: &str) -> LocalAccountStore {
         // Use a unique temp file so tests don't share state and we exercise the real SQLite path.
