@@ -29,8 +29,9 @@ import hashlib
 import json
 import os
 import datetime
-import urllib.request
 from pathlib import Path
+
+import requests
 
 GAME_ID = 730
 HERE = Path(__file__).resolve().parent
@@ -38,6 +39,7 @@ PRICES_GZ = HERE / "prices.json.gz"
 MANIFEST = HERE / "manifest.json"
 CONFIG = Path(os.path.expanduser("~/.config/steamtop"))
 PAGE_SIZE = 5000
+SESSION = requests.Session()
 
 
 def read_cfg(name: str, env: str) -> str:
@@ -55,14 +57,9 @@ def d1_query(sql: str, params: list) -> list:
         f"/d1/database/{d1_id}/query"
     )
     body = json.dumps({"sql": sql, "params": params}).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        out = json.load(resp)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    resp = SESSION.post(url, data=body, headers=headers, timeout=30)
+    out = resp.json()
     if not out.get("success"):
         raise SystemExit(f"D1 查询失败: {out.get('errors')}")
     result = out.get("result") or []
