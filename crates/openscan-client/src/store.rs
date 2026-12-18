@@ -159,6 +159,60 @@ pub struct DictEntry {
     pub kind: String,
 }
 
+/// 本地价格快照缓存条目（对齐中心 `steam_item_basic` 现价列）。
+///
+/// 快照只存最新现价（打底查询用）；按天走势历史仍由本地两张 history 表维护。
+/// 金额单位：Steam 美分、BUFF 人民币分；0 表示该侧暂无有效价。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct BasicEntry {
+    pub hashname: String,
+    pub gameid: i64,
+    pub cname: String,
+    pub buffid: i64,
+    pub kind: String,
+    /// Steam 卖一（美分）→ basic.steamsellmax
+    pub steamsellmax: i64,
+    /// Steam 买一（美分）→ basic.steambuymax
+    pub steambuymax: i64,
+    /// BUFF 在售价（分）→ basic.sellprice
+    pub sellprice: i64,
+    /// BUFF 求购价（分）→ basic.buyprice
+    pub buyprice: i64,
+    pub sellnum: i64,
+    pub buynum: i64,
+}
+
+/// 本地缓存的现价行（供前端展示与估价兜底查询）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct BasicQuote {
+    pub hashname: String,
+    pub gameid: i64,
+    pub cname: String,
+    pub buffid: i64,
+    pub kind: String,
+    pub steamsellmax: i64,
+    pub steambuymax: i64,
+    pub sellprice: i64,
+    pub buyprice: i64,
+    pub sellnum: i64,
+    pub buynum: i64,
+}
+
+/// 本地价格快照状态（供前端展示缓存版本与覆盖情况）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct BasicStatus {
+    /// 本地缓存条目总数。
+    pub count: i64,
+    /// 快照版本号（manifest.version）。
+    pub version: i64,
+    /// 快照日期（YYYY-MM-DD）。
+    pub date: String,
+    /// 本地记录的快照 sha256。
+    pub sha256: String,
+    /// 最近一次同步时间。
+    pub synced_at: String,
+}
+
 /// 本地字典状态（供前端展示字典版本与覆盖情况）。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct DictStatus {
@@ -191,6 +245,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/steam_item_history.sql"),
             include_str!("../../../sqlfile/openscan/buff_item_history.sql"),
             include_str!("../../../sqlfile/openscan/item_dict.sql"),
+            include_str!("../../../sqlfile/openscan/steam_item_basic.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -1222,6 +1277,143 @@ impl LocalAccountStore {
             synced_at: cfg("dict_synced_at"),
         })
     }
+
+    /// 快照行确定性主键：与中心 Worker 同口径的 hashname 派生哈希，保证非空且稳定。
+    fn basic_row_id(hashname: &str) -> String {
+        let mut h: u32 = 0;
+        for ch in hashname.chars() {
+            h = h.wrapping_mul(31).wrapping_add(ch as u32);
+        }
+        format!("c{:x}", h)
+    }
+
+    /// 用价格快照整体替换本地 basic 现价缓存（事务：清空后批量写入），并记录版本/校验信息。
+    ///
+    /// 本地 `steam_item_basic` 表结构/列名与中心一致，快照落此表；不另建缓存表，便于后续同步。
+    pub fn basic_replace(
+        &self,
+        entries: &[BasicEntry],
+        version: i64,
+        date: &str,
+        sha256: &str,
+    ) -> Result<(), String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("failed to start basic tx: {}", e))?;
+        let ts = now_str();
+
+        tx.execute("DELETE FROM steam_item_basic", [])
+            .map_err(|e| format!("failed to clear steam_item_basic: {}", e))?;
+        for e in entries {
+            tx.execute(
+                "INSERT INTO steam_item_basic (
+                    id, cid, hashname, gameid, cname, buffid, kind,
+                    steamsellmax, steambuymax, sellprice, buyprice, sellnum, buynum,
+                    upby, uptime, idpk
+                 ) VALUES (?1,'',?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'snapshot',?13,0)",
+                params![
+                    Self::basic_row_id(&e.hashname),
+                    e.hashname,
+                    e.gameid,
+                    e.cname,
+                    e.buffid,
+                    e.kind,
+                    e.steamsellmax,
+                    e.steambuymax,
+                    e.sellprice,
+                    e.buyprice,
+                    e.sellnum,
+                    e.buynum,
+                    ts,
+                ],
+            )
+            .map_err(|err| {
+                format!("failed to insert basic entry '{}': {}", e.hashname, err)
+            })?;
+        }
+
+        let cfg = |k: &str, v: &str| {
+            tx.execute(
+                "INSERT INTO app_config (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![k, v],
+            )
+        };
+        cfg("basic_version", &version.to_string())
+            .map_err(|e| format!("failed to save basic_version: {}", e))?;
+        cfg("basic_date", date)
+            .map_err(|e| format!("failed to save basic_date: {}", e))?;
+        cfg("basic_count", &entries.len().to_string())
+            .map_err(|e| format!("failed to save basic_count: {}", e))?;
+        cfg("basic_sha256", sha256)
+            .map_err(|e| format!("failed to save basic_sha256: {}", e))?;
+        cfg("basic_synced_at", &ts)
+            .map_err(|e| format!("failed to save basic_synced_at: {}", e))?;
+
+        tx.commit()
+            .map_err(|e| format!("failed to commit basic tx: {}", e))
+    }
+
+    /// 按市场标准名查本地 basic 现价缓存；未收录返回 `None`。
+    pub fn basic_lookup(&self, hashname: &str) -> Result<Option<BasicQuote>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT hashname, gameid, cname, buffid, kind,
+                    steamsellmax, steambuymax, sellprice, buyprice, sellnum, buynum
+             FROM steam_item_basic WHERE hashname = ?1",
+            params![hashname.trim()],
+            |r| {
+                Ok(BasicQuote {
+                    hashname: r.get(0)?,
+                    gameid: r.get(1)?,
+                    cname: r.get(2)?,
+                    buffid: r.get(3)?,
+                    kind: r.get(4)?,
+                    steamsellmax: r.get(5)?,
+                    steambuymax: r.get(6)?,
+                    sellprice: r.get(7)?,
+                    buyprice: r.get(8)?,
+                    sellnum: r.get(9)?,
+                    buynum: r.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("failed to lookup basic: {}", e))
+    }
+
+    /// 本地价格快照缓存状态（条数、版本）。
+    pub fn basic_status(&self) -> Result<BasicStatus, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM steam_item_basic", [], |r| r.get(0))
+            .unwrap_or(0);
+        let cfg = |k: &str| -> String {
+            conn.query_row("SELECT value FROM app_config WHERE key = ?1", params![k], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        };
+        let version: i64 = cfg("basic_version").parse().unwrap_or(0);
+        Ok(BasicStatus {
+            count,
+            version,
+            date: cfg("basic_date"),
+            sha256: cfg("basic_sha256"),
+            synced_at: cfg("basic_synced_at"),
+        })
+    }
 }
 
 #[async_trait]
@@ -1469,6 +1661,62 @@ mod tests {
         assert_eq!(row.steamsellmin, 64);
         assert_eq!(row.onsalenum, 180);
         assert_eq!(row.onbuynum, 9400);
+    }
+
+    #[test]
+    fn basic_snapshot_replace_lookup_and_status() {
+        use crate::store::BasicEntry;
+        let store = mem_store("basic_snapshot");
+        let entries = vec![
+            BasicEntry {
+                hashname: "AWP | Test (FN)".into(),
+                gameid: 730,
+                cname: "AWP | 测试".into(),
+                buffid: 34123,
+                kind: "Rifle".into(),
+                steamsellmax: 1234,
+                steambuymax: 1100,
+                sellprice: 15385,
+                buyprice: 14600,
+                sellnum: 86,
+                buynum: 12,
+            },
+            BasicEntry {
+                hashname: "Recoil Case".into(),
+                gameid: 730,
+                cname: "".into(),
+                buffid: 0,
+                kind: String::new(),
+                steamsellmax: 45,
+                steambuymax: 0,
+                sellprice: 620,
+                buyprice: 0,
+                sellnum: 3,
+                buynum: 0,
+            },
+        ];
+        store
+            .basic_replace(&entries, 1, "2026-12-18", "abc123")
+            .unwrap();
+
+        let quote = store.basic_lookup("AWP | Test (FN)").unwrap().unwrap();
+        assert_eq!(quote.sellprice, 15385);
+        assert_eq!(quote.buffid, 34123);
+        assert_eq!(quote.steambuymax, 1100);
+
+        let missing = store.basic_lookup("No Such Item").unwrap();
+        assert!(missing.is_none());
+
+        let status = store.basic_status().unwrap();
+        assert_eq!(status.count, 2);
+        assert_eq!(status.version, 1);
+        assert_eq!(status.date, "2026-12-18");
+        assert_eq!(status.sha256, "abc123");
+
+        // 再次替换整体覆盖，旧条目不残留。
+        store.basic_replace(&entries[..1], 2, "2026-12-19", "def456").unwrap();
+        assert_eq!(store.basic_status().unwrap().count, 1);
+        assert!(store.basic_lookup("Recoil Case").unwrap().is_none());
     }
 
     #[test]

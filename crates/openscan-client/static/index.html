@@ -279,6 +279,16 @@
         <div id="dict-msg" class="msg"></div>
       </div>
 
+      <div class="card">
+        <h2 data-i18n="h_price"></h2>
+        <div class="row">
+          <button id="btn-price-sync" data-i18n="btn_price_sync"></button>
+        </div>
+        <div class="note" data-i18n="note_price"></div>
+        <div id="price-status" class="proxy-status"></div>
+        <div id="price-msg" class="msg"></div>
+      </div>
+
     </section>
 
     <section id="page-about" class="page about" hidden>
@@ -403,6 +413,14 @@ const I18N = {
     dict_sync_ok: 'Dictionary updated: {n} items ({m} with BUFF id).',
     dict_sync_already: 'Dictionary is already up to date.',
     dict_fail: 'Dictionary sync failed: {e}',
+    h_price: 'Price snapshot (local baseline)', btn_price_sync: 'Sync price snapshot now',
+    note_price: 'Downloads the latest public price snapshot from the release manifest, verifies SHA256 and stores it locally as a baseline. Pricing falls back to this snapshot when a live scan returns no price; daily trends are kept locally. No third-party account or key required.',
+    price_status: 'Cached: {n} items · version {v} · {date}',
+    price_empty: 'Not synced yet — click the button above to download the price snapshot.',
+    price_sync_ing: 'Downloading manifest and price snapshot, verifying and importing...',
+    price_sync_ok: 'Price snapshot updated: {n} items.',
+    price_sync_already: 'Price snapshot is already up to date.',
+    price_fail: 'Price snapshot sync failed: {e}',
     h_update: 'Software update', btn_update_check: 'Check for updates', btn_update_install: 'Update now & restart',
     note_update: 'The client checks once a day, and again when you open this page. When a newer release tag is found, it downloads, SHA256-verifies and restarts automatically — no manual download required.',
     update_current: 'Current version: {v}', update_latest: 'Latest version: {v} · published {time}',
@@ -516,6 +534,14 @@ const I18N = {
     dict_sync_ok: '字典已更新：{n} 条（{m} 条含 BUFF 编号）。',
     dict_sync_already: '字典已是最新。',
     dict_fail: '字典同步失败：{e}',
+    h_price: '价格快照（本地打底）', btn_price_sync: '立即同步价格快照',
+    note_price: '从发布清单下载最新公开价格快照，校验 SHA256 后存入本地作为打底价。实时扫描无价格时回退到该快照；按天走势仍保存在本地。无需注册任何第三方账号或 Key。',
+    price_status: '已缓存：{n} 条 · 版本 {v} · {date}',
+    price_empty: '尚未同步 —— 点击上方按钮下载价格快照。',
+    price_sync_ing: '正在下载清单与价格快照、校验并导入...',
+    price_sync_ok: '价格快照已更新：{n} 条。',
+    price_sync_already: '价格快照已是最新。',
+    price_fail: '价格快照同步失败：{e}',
     h_update: '软件更新', btn_update_check: '检查更新', btn_update_install: '立即更新并重启',
     note_update: '客户端每天自动检查一次，打开本页时也会再查一次。发现新版会自动下载、校验 SHA256 并重启，无需手动下载。',
     update_current: '当前版本：{v}', update_latest: '最新版本：{v} · 发布于 {time}',
@@ -627,7 +653,7 @@ function refreshPageData(page) {
   switch (page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
-    case 'settings': loadSalt(); loadProxy(); loadDict(); break;
+    case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
     default: break;
   }
@@ -1275,6 +1301,46 @@ async function syncDict() {
   }
 }
 
+function renderPriceStatus(d) {
+  const el = $('price-status');
+  if (!d || !d.count) {
+    el.innerHTML = '<div>' + t('price_empty') + '</div>';
+    return;
+  }
+  el.innerHTML = '<div>' + t('price_status', {
+    n: d.count, v: d.version, date: d.date || '-'
+  }) + '</div>';
+}
+
+async function loadPrice() {
+  if (!isEnabled('settings')) return;
+  try {
+    renderPriceStatus(await api('/api/price/status'));
+  } catch (e) {
+    $('price-status').innerHTML = '<div>' + t('price_fail', {e: e.message}) + '</div>';
+  }
+}
+
+async function syncPrice() {
+  const btn = $('btn-price-sync');
+  btn.disabled = true;
+  setMsg($('price-msg'), t('price_sync_ing'), true);
+  try {
+    const res = await api('/api/price/sync', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    renderPriceStatus(res);
+    setMsg($('price-msg'), res.state === 'already'
+      ? t('price_sync_already')
+      : t('price_sync_ok', {n: res.count}), true);
+  } catch (e) {
+    setMsg($('price-msg'), t('price_fail', {e: e.message}), false);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function saveSalt(value) {
   try {
     const res = await api('/api/salt', {
@@ -1595,6 +1661,7 @@ $('btn-proxy-save').onclick = () => {
 $('btn-proxy-clear').onclick = () => saveProxy('', 'auto');
 $('btn-proxy-detect').onclick = loadProxy;
 $('btn-dict-sync').onclick = syncDict;
+$('btn-price-sync').onclick = syncPrice;
 $('btn-proxy-use-detected').onclick = () => {
   if (!PROXY_VIEW.recommended) { setMsg($('proxy-msg'), t('proxy_none'), false); return; }
   saveProxy(PROXY_VIEW.recommended, 'manual');

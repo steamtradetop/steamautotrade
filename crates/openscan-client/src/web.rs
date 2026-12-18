@@ -24,6 +24,7 @@ use crate::dict;
 use crate::inventory;
 use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
+use crate::price;
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
 use crate::salt::{resolve_and_pin, salt_view, set_custom_salt};
 use crate::store::{AccountView, InventoryItem, LocalAccountStore};
@@ -97,12 +98,6 @@ pub struct ProxyInput {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct CenterInput {
-    /// 中心 API 基地址；空串表示禁用中心、纯本地扫描。
-    pub base: String,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct OrderbookQuery {
     #[serde(rename = "marketHashName")]
     pub market_hash_name: String,
@@ -173,7 +168,8 @@ pub fn router(
         .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
-        .route("/api/center", get(get_center).post(set_center))
+        .route("/api/price/status", get(price_status))
+        .route("/api/price/sync", post(price_sync))
         .route("/api/lang", get(get_lang).post(set_lang))
         .route("/api/pricing/orderbook", get(orderbook_lookup))
         .route("/api/pricing/buff", get(buff_lookup))
@@ -725,6 +721,38 @@ async fn price_all_inventory(
             buffbuynum = bq.buynum;
         }
 
+        // 本地快照缓存兜底：本轮扫描未取到价时，用中心快照已落本地的现价补打底；
+        // 不覆盖扫描成功值，也不把缓存价计入本轮扫描成功计数。
+        let cached = price::lookup(&st.store, &name).ok().flatten();
+        if let Some(c) = &cached {
+            if steamsell == 0 && steambuy == 0 && (c.steamsellmax > 0 || c.steambuymax > 0) {
+                steamsell = c.steamsellmax;
+                steambuy = c.steambuymax;
+                let _ = st.store.apply_item_price(
+                    account_id,
+                    appid,
+                    &item.assetid,
+                    steamsell,
+                    steambuy,
+                );
+            }
+            if buffsell == 0 && buffbuy == 0 && (c.sellprice > 0 || c.buyprice > 0) {
+                buffsell = c.sellprice;
+                buffbuy = c.buyprice;
+                buffsellnum = c.sellnum;
+                buffbuynum = c.buynum;
+                let _ = st.store.apply_buff_quote(
+                    account_id,
+                    appid,
+                    &item.assetid,
+                    buffsell,
+                    buffbuy,
+                    buffsellnum,
+                    buffbuynum,
+                );
+            }
+        }
+
         item_reports.push(serde_json::json!({
             "assetid": item.assetid,
             "name": name,
@@ -1028,50 +1056,21 @@ async fn set_proxy(State(st): State<AppState>, Json(input): Json<ProxyInput>) ->
     Json(body).into_response()
 }
 
-/// 读取中心行情后端配置：是否启用、当前生效地址、本地是否显式保存过。
-async fn get_center(State(st): State<AppState>) -> Response {
-    let saved = st.store.get_config(center::CENTER_BASE_KEY).ok().flatten();
-    let enabled = center::center_enabled(&st.store);
-    let base = center::center_base(&st.store).unwrap_or_default();
-    Json(serde_json::json!({
-        "ok": true,
-        "enabled": enabled,
-        "configured": saved.is_some(),
-        "base": base,
-        "saved": saved.unwrap_or_default(),
-    }))
-    .into_response()
+/// 本地价格快照缓存状态（条数、版本），不发网络请求。
+async fn price_status(State(st): State<AppState>) -> Response {
+    match price::status(&st.store) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
 }
 
-/// 保存（或清空）中心行情后端地址。只存本机配置，不携带任何账号凭据。
-async fn set_center(State(st): State<AppState>, Json(input): Json<CenterInput>) -> Response {
-    let raw = input.base.trim().to_string();
-    if raw.is_empty() {
-        if let Err(e) = st.store.remove_config(center::CENTER_BASE_KEY) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
-        }
-        return Json(serde_json::json!({
-            "ok": true,
-            "message": "center disabled: local-only scan"
-        }))
-        .into_response();
+/// 拉取中心全量价格快照并落本地 basic 缓存；已是最新则跳过。
+async fn price_sync(State(st): State<AppState>, Json(input): Json<DictSyncInput>) -> Response {
+    let force = input.force.unwrap_or(false);
+    match price::sync(&st.store, force).await {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
-    let lower = raw.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return (
-            StatusCode::BAD_REQUEST,
-            msg(false, "center base must start with http:// or https://"),
-        )
-            .into_response();
-    }
-    if let Err(e) = st.store.set_config(center::CENTER_BASE_KEY, raw.trim_end_matches('/')) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response();
-    }
-    Json(serde_json::json!({
-        "ok": true,
-        "message": "center base saved locally"
-    }))
-    .into_response()
 }
 
 /// Compare the running EXE with the published GitHub release asset digest.

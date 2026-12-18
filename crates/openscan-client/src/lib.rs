@@ -11,6 +11,7 @@ pub mod dict;
 pub mod inventory;
 pub mod scansteam;
 pub mod modules;
+pub mod price;
 pub mod proxy;
 pub mod salt;
 pub mod store;

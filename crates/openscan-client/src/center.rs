@@ -1,7 +1,7 @@
 //! 中心行情后端（Cloudflare Worker）公开对接。
 //!
-//! 只存取公开行情（价、量），**不发送、不存储任何账号 Cookie**。中心地址存本地
-//! `app_config`：留空即不连中心，纯本地扫描；未配置时回退到内置公开中心地址。
+//! 只存取公开行情（价、量），**不发送、不存储任何账号 Cookie**。中心地址写死在代码里，
+//! 不提供设置页入口、不可在客户端侧配置；纯本地兜底由扫描链路自行完成。
 //!
 //! 上报字段对齐中心 `steam_item_basic`：Steam 侧美分、BUFF 侧人民币分；0 值表示本次
 //! 未取到，由中心保留旧值，不在此用 0 冲掉已有数据。
@@ -14,11 +14,8 @@ use serde_json::Value;
 use crate::proxy::{self, ResolvedProxy};
 use crate::store::LocalAccountStore;
 
-/// 本地配置键：中心 API 基地址（空串=显式禁用中心）。
-pub const CENTER_BASE_KEY: &str = "center_api_base";
-
-/// 内置公开中心地址。开源客户端默认连此地址；部署方可在设置里覆盖或清空。
-const DEFAULT_BASE: &str = "https://openscan-api.steamtradetop.workers.dev";
+/// 公开中心地址（写死，不做客户端可配置入口）。
+const CENTER_BASE: &str = "https://openscan-api.steamtradetop.workers.dev";
 
 const USER_AGENT: &str = "Steamtop/0.2 (openscan-client)";
 
@@ -42,25 +39,9 @@ pub struct CenterReport {
     pub buff_buy_num: i64,
 }
 
-/// 读取中心基地址；显式清空（空串）返回 `None` 表示禁用中心；未配置回退内置公开地址。
-pub fn center_base(store: &LocalAccountStore) -> Option<String> {
-    match store.get_config(CENTER_BASE_KEY) {
-        Ok(Some(raw)) => {
-            let t = raw.trim();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t.trim_end_matches('/').to_string())
-            }
-        }
-        Ok(None) => Some(DEFAULT_BASE.to_string()),
-        Err(_) => Some(DEFAULT_BASE.to_string()),
-    }
-}
-
-/// 中心是否启用（未显式禁用即启用）。
-pub fn center_enabled(store: &LocalAccountStore) -> bool {
-    center_base(store).is_some()
+/// 中心基地址（写死常量，不可在客户端侧配置）。
+pub fn center_base() -> &'static str {
+    CENTER_BASE
 }
 
 /// 构建直连/代理客户端。复用本机代理设置（与登录、Steam/BUFF 扫描同一套代理解析）；
@@ -89,10 +70,7 @@ fn build_client(resolved: &ResolvedProxy) -> Result<Client, String> {
 
 /// 中心单品查询。命中返回 basic 行；中心未收录返回 `Ok(None)`；中心不可用返回 `Err`。
 pub async fn lookup(store: &LocalAccountStore, hashname: &str) -> Result<Option<Value>, String> {
-    let base = match center_base(store) {
-        Some(b) => b,
-        None => return Ok(None),
-    };
+    let base = center_base();
     let resolved = proxy::resolve(store).await;
     let client = build_client(&resolved)?;
 
@@ -143,10 +121,7 @@ pub struct UploadOutcome {
 /// 批量上报公开行情。中心不可用或禁用时返回 `UploadOutcome`（不向上抛错，避免影响本地
 /// 估价）；只传公开价量，不带任何 Cookie。
 pub async fn upload(store: &LocalAccountStore, items: &[CenterReport]) -> UploadOutcome {
-    let base = match center_base(store) {
-        Some(b) => b,
-        None => return UploadOutcome { disabled: true, ..Default::default() },
-    };
+    let base = center_base();
     if items.is_empty() {
         return UploadOutcome::default();
     }
