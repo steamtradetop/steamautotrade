@@ -1,16 +1,21 @@
 /**
  * OpenScan center Worker (public skeleton, Cloudflare D1).
  *
- * 首版只做行情当前价的存取：
+ * 表结构逐列对齐 pro_steam `steam_item_basic`（表名/列名/类型/索引不变，便于后续与中心交互）：
+ *   Steam 侧：steamsellmax/min、steambuymax/min、steamsellnum、steambuynum、isdown
+ *   BUFF 侧：buffid、sellprice、buyprice、sellnum、buynum、rentprice、kind
+ *   元数据：id、cid、hashname(唯一)、gameid、cname、profit、buyrmb、upby、uptime、remark1-6
+ *
+ * 首版公开端点：
  *   GET  /                 健康检查
- *   GET  /api/price        按 marketHashName 查询当前价
- *   POST /api/price/upload 客户端上报公开行情（当日去重 upsert）
+ *   GET  /api/price        按 hashname 查询当前价（steam_item_basic）
+ *   POST /api/price/upload 客户端上报公开行情（值无变化则跳过；传 0 保留旧值）
  *
  * 边界：
  *  - 只存取公开行情（价、量），接口不接收、不存储任何账号 Cookie。
  *  - 私有算法（脏数据过滤 / 交叉验证 / 可信度 / 策略决策）由内部 CI 以二进制注入，
  *    本公开骨架只做路由装配与 D1 读写，不含私有实现。
- *  - 业务日期一律按中国时区 UTC+8；CF 免费额度按 UTC 0 点重置，两者不混用。
+ *  - 业务日期/时间戳按中国时区 UTC+8；CF 免费额度按 UTC 0 点重置，两者不混用。
  */
 
 const CN_OFFSET_MS = 8 * 3600 * 1000;
@@ -24,7 +29,7 @@ function pad(n) {
   return String(n).padStart(2, "0");
 }
 
-/// 中国日期 YYYY-MM-DD（当日去重依据）。
+/// 中国日期 YYYY-MM-DD。
 function cnDate(d) {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
@@ -46,31 +51,57 @@ function toInt(v) {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
 }
 
-/// 规整上报条目：兼容 hashname / market_hash_name 两种键名。
+/// 确定性主键：首版用 hashname 派生（basic 唯一索引在 hashname，查询不依赖 id 格式）；
+/// 后续中心采集脚本切雪花 ID 时不改表结构。
+function basicId(hashname) {
+  let h = 0;
+  for (let i = 0; i < hashname.length; i++) {
+    h = (h * 31 + hashname.charCodeAt(i)) >>> 0;
+  }
+  return `c${h.toString(16)}`;
+}
+
+/// 规整上报条目。兼容两套键名：inventory_item 风格（steamsell/sellprice_fen/...）与
+/// protocol ScanItem 风格（steam_sell_usd_fen/buff_sell_fen/...）。
 function normalizeItem(raw) {
   const hashname = String(raw.hashname || raw.market_hash_name || "").trim();
   if (!hashname) return null;
+
+  const steamsell = toInt(raw.steamsell ?? raw.steam_sell_usd_fen);
+  const steambuy = toInt(raw.steambuy ?? raw.steam_buy_usd_fen);
+  const sellprice = toInt(raw.sellprice_fen ?? raw.buff_sell_fen);
+  const buyprice = toInt(raw.buffbuy_fen ?? raw.buff_buy_fen);
+  const sellnum = toInt(raw.buff_sell_num ?? raw.sellnum);
+  const buynum = toInt(raw.buff_buy_num ?? raw.buynum);
+
   return {
     hashname,
     gameid: toInt(raw.gameid) || 730,
-    steamsell: toInt(raw.steamsell),
-    steambuy: toInt(raw.steambuy),
-    sellprice_fen: toInt(raw.sellprice_fen),
-    buffbuy_fen: toInt(raw.buffbuy_fen),
-    buff_sell_num: toInt(raw.buff_sell_num),
-    buff_buy_num: toInt(raw.buff_buy_num),
-    source: String(raw.source || "client").slice(0, 16),
+    cname: String(raw.cname || "").slice(0, 120),
+    kind: String(raw.kind || "").slice(0, 64),
+    buffid: toInt(raw.buffid),
+    steamsellmax: steamsell,
+    steambuymax: steambuy,
+    sellprice,
+    buyprice,
+    sellnum,
+    buynum,
   };
 }
+
+const PRICE_FIELDS = [
+  "steamsellmax", "steambuymax", "sellprice", "buyprice", "sellnum", "buynum", "buffid",
+];
 
 async function handlePriceGet(env, url) {
   const name = (url.searchParams.get("marketHashName") || url.searchParams.get("hashname") || "").trim();
   if (!name) return json({ ok: false, error: "marketHashName required" }, 400);
 
   const row = await env.DB.prepare(
-    "SELECT market_hash_name, gameid, steamsell, steambuy, sellprice_fen, buffbuy_fen, " +
-      "buff_sell_num, buff_buy_num, price_at, source, updated_at " +
-      "FROM price_current WHERE market_hash_name = ?1"
+    "SELECT id, cid, hashname, gameid, cname, steamsellmax, steamsellmin, steambuymax, steambuymin, " +
+      "steamsellnum, steambuynum, isdown, buffid, sellprice, buyprice, sellnum, buynum, rentprice, " +
+      "profit, kind, buyrmb, upby, uptime " +
+      "FROM steam_item_basic WHERE hashname = ?1"
   )
     .bind(name)
     .first();
@@ -83,7 +114,6 @@ async function handleUpload(env, body) {
   const rawItems = Array.isArray(body.items) ? body.items : [];
   if (rawItems.length === 0) return json({ ok: false, error: "items empty" }, 400);
 
-  const today = cnDate(cnNow());
   const stamp = cnStamp(cnNow());
   let upserted = 0;
   let skipped = 0;
@@ -99,32 +129,64 @@ async function handleUpload(env, body) {
     }
     try {
       const existing = await env.DB.prepare(
-        "SELECT price_at FROM price_current WHERE market_hash_name = ?1"
+        "SELECT id, cname, kind, steamsellmax, steambuymax, sellprice, buyprice, sellnum, buynum, buffid " +
+          "FROM steam_item_basic WHERE hashname = ?1"
       )
         .bind(it.hashname)
         .first();
 
-      // 当日去重：今天中心已覆盖则跳过，以中心值为准。
-      if (existing && existing.price_at === today) {
+      // 合并：上报非 0 字段覆盖，0 保留旧值（对齐 pro_steam sync_from_* 语义）。
+      const merged = existing
+        ? {
+            id: existing.id,
+            cname: existing.cname || "",
+            kind: existing.kind || "",
+            steamsellmax: existing.steamsellmax || 0,
+            steambuymax: existing.steambuymax || 0,
+            sellprice: existing.sellprice || 0,
+            buyprice: existing.buyprice || 0,
+            sellnum: existing.sellnum || 0,
+            buynum: existing.buynum || 0,
+            buffid: existing.buffid || 0,
+          }
+        : { id: basicId(it.hashname), cname: "", kind: "", steamsellmax: 0, steambuymax: 0, sellprice: 0, buyprice: 0, sellnum: 0, buynum: 0, buffid: 0 };
+
+      let unchanged = existing ? true : false;
+      for (const k of PRICE_FIELDS) {
+        if (it[k] > 0 && it[k] !== merged[k]) {
+          merged[k] = it[k];
+          unchanged = false;
+        } else if (it[k] > 0 && it[k] === merged[k]) {
+          // 同值，不改变
+        } else if (it[k] === 0) {
+          // 0 保留旧值
+        }
+      }
+      if (it.cname && it.cname !== merged.cname) { merged.cname = it.cname; unchanged = false; }
+      if (it.kind && it.kind !== merged.kind) { merged.kind = it.kind; unchanged = false; }
+
+      if (unchanged) {
         skipped += 1;
         continue;
       }
 
       await env.DB.prepare(
-        "INSERT INTO price_current " +
-          "(market_hash_name, gameid, steamsell, steambuy, sellprice_fen, buffbuy_fen, " +
-          "buff_sell_num, buff_buy_num, price_at, source, updated_at) " +
-          "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) " +
-          "ON CONFLICT(market_hash_name) DO UPDATE SET " +
-          "gameid = excluded.gameid, steamsell = excluded.steamsell, steambuy = excluded.steambuy, " +
-          "sellprice_fen = excluded.sellprice_fen, buffbuy_fen = excluded.buffbuy_fen, " +
-          "buff_sell_num = excluded.buff_sell_num, buff_buy_num = excluded.buff_buy_num, " +
-          "price_at = excluded.price_at, source = excluded.source, updated_at = excluded.updated_at"
+        "INSERT INTO steam_item_basic " +
+          "(id, cid, hashname, gameid, cname, steamsellmax, steamsellmin, steambuymax, steambuymin, " +
+          "steamsellnum, steambuynum, isdown, buffid, sellprice, buyprice, sellnum, buynum, rentprice, " +
+          "profit, kind, buyrmb, upby, uptime, idpk, remark, remark2, remark3, remark4, remark5, remark6) " +
+          "VALUES (?1,'',?2,?3,?4,?5,0,?6,0,0,0,0,?7,?8,?9,?10,?11,0,0,?12,0,'client',?13,0,'','','','','','') " +
+          "ON CONFLICT(hashname) DO UPDATE SET " +
+          "gameid = excluded.gameid, cname = excluded.cname, steamsellmax = excluded.steamsellmax, " +
+          "steambuymax = excluded.steambuymax, buffid = excluded.buffid, sellprice = excluded.sellprice, " +
+          "buyprice = excluded.buyprice, sellnum = excluded.sellnum, buynum = excluded.buynum, " +
+          "kind = excluded.kind, upby = excluded.upby, uptime = excluded.uptime"
       )
         .bind(
-          it.hashname, it.gameid, it.steamsell, it.steambuy,
-          it.sellprice_fen, it.buffbuy_fen, it.buff_sell_num, it.buff_buy_num,
-          today, it.source, stamp
+          merged.id, it.hashname, it.gameid, merged.cname,
+          merged.steamsellmax, merged.steambuymax, merged.buffid,
+          merged.sellprice, merged.buyprice, merged.sellnum, merged.buynum,
+          merged.kind, stamp
         )
         .run();
 
@@ -137,7 +199,6 @@ async function handleUpload(env, body) {
 
   return json({
     ok: failed === 0,
-    today,
     upserted,
     skipped,
     failed,

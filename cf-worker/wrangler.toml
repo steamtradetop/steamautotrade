@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-18"
 
 # D1 资源由部署方创建后填入；ID 有意不提交进开源仓，避免泄露。
-# 部署时绑定名 DB 指向中心行情当前价表（price_current）。
+# 部署时绑定名 DB 指向中心行情当前价表（steam_item_basic，对齐 pro_steam）。
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "openscan"
