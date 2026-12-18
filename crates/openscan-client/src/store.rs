@@ -68,6 +68,11 @@ pub struct InventoryItem {
     /// BUFF lowest listing price in CNY fen (aligned with `steam_item_basic.sellprice`).
     /// 0 means no price yet; the local client does not fetch live prices on its own.
     pub sellprice_fen: i64,
+    /// BUFF highest buy-order price in CNY fen; 0 = no buy order.
+    pub buffbuy_fen: i64,
+    /// BUFF listing / buy-order counts.
+    pub buff_sell_num: i64,
+    pub buff_buy_num: i64,
     /// Steam 最新卖一/买一价（美元美分），本地批量估价回填；0=暂无盘口价。
     pub steamsell: i64,
     pub steambuy: i64,
@@ -170,6 +175,9 @@ impl LocalAccountStore {
             .collect();
         let price_columns = [
             ("sellprice_fen", "INTEGER NOT NULL DEFAULT 0"),
+            ("buffbuy_fen", "INTEGER NOT NULL DEFAULT 0"),
+            ("buff_sell_num", "INTEGER NOT NULL DEFAULT 0"),
+            ("buff_buy_num", "INTEGER NOT NULL DEFAULT 0"),
             ("steamsell", "INTEGER NOT NULL DEFAULT 0"),
             ("steambuy", "INTEGER NOT NULL DEFAULT 0"),
             ("price_at", "TEXT NOT NULL DEFAULT ''"),
@@ -598,7 +606,7 @@ impl LocalAccountStore {
             .prepare(
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
                         amount, tradable, marketable, icon_url, sellprice_fen,
-                        steamsell, steambuy, price_at
+                        buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy, price_at
                  FROM inventory_item
                 WHERE account_id = ?1
                 ORDER BY name, assetid",
@@ -620,9 +628,12 @@ impl LocalAccountStore {
                     marketable: marketable != 0,
                     icon_url: r.get(9)?,
                     sellprice_fen: r.get(10)?,
-                    steamsell: r.get(11)?,
-                    steambuy: r.get(12)?,
-                    price_at: r.get(13)?,
+                    buffbuy_fen: r.get(11)?,
+                    buff_sell_num: r.get(12)?,
+                    buff_buy_num: r.get(13)?,
+                    steamsell: r.get(14)?,
+                    steambuy: r.get(15)?,
+                    price_at: r.get(16)?,
                     raw_json: String::new(),
                 })
             })
@@ -681,8 +692,9 @@ impl LocalAccountStore {
                 "INSERT INTO inventory_item (
                     account_id, appid, contextid, assetid, classid, instanceid,
                     name, market_name, item_type, amount, tradable, marketable,
-                    icon_url, sellprice_fen, steamsell, steambuy, price_at, raw_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                    icon_url, sellprice_fen, buffbuy_fen, buff_sell_num, buff_buy_num,
+                    steamsell, steambuy, price_at, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     account_id,
                     snapshot.appid,
@@ -698,6 +710,9 @@ impl LocalAccountStore {
                     if item.marketable { 1 } else { 0 },
                     item.icon_url,
                     item.sellprice_fen,
+                    item.buffbuy_fen,
+                    item.buff_sell_num,
+                    item.buff_buy_num,
                     item.steamsell,
                     item.steambuy,
                     item.price_at,
@@ -733,6 +748,41 @@ impl LocalAccountStore {
             params![steamsell, steambuy, ts, account_id, appid, assetid],
         )
         .map_err(|e| format!("failed to update item price: {}", e))?;
+        Ok(())
+    }
+
+    /// 回填单件饰品的 BUFF 公开行情（人民币分与挂单量）；0 表示暂无对应挂单。
+    /// 不动 Steam 价与 `price_at`；BUFF 查询失败时上层不调用本方法，保留上次值。
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_buff_quote(
+        &self,
+        account_id: i64,
+        appid: i64,
+        assetid: &str,
+        sellprice_fen: i64,
+        buffbuy_fen: i64,
+        sell_num: i64,
+        buy_num: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        conn.execute(
+            "UPDATE inventory_item
+                SET sellprice_fen = ?1, buffbuy_fen = ?2, buff_sell_num = ?3, buff_buy_num = ?4
+              WHERE account_id = ?5 AND appid = ?6 AND assetid = ?7",
+            params![
+                sellprice_fen,
+                buffbuy_fen,
+                sell_num,
+                buy_num,
+                account_id,
+                appid,
+                assetid
+            ],
+        )
+        .map_err(|e| format!("failed to update buff quote: {}", e))?;
         Ok(())
     }
 
@@ -1141,6 +1191,9 @@ mod tests {
                     marketable: true,
                     icon_url: "http://example.invalid/icon.jpg".into(),
                     sellprice_fen: 0,
+                    buffbuy_fen: 0,
+                    buff_sell_num: 0,
+                    buff_buy_num: 0,
                     steamsell: 0,
                     steambuy: 0,
                     price_at: String::new(),
@@ -1158,6 +1211,9 @@ mod tests {
                     marketable: true,
                     icon_url: String::new(),
                     sellprice_fen: 0,
+                    buffbuy_fen: 0,
+                    buff_sell_num: 0,
+                    buff_buy_num: 0,
                     steamsell: 0,
                     steambuy: 0,
                     price_at: String::new(),
@@ -1173,6 +1229,15 @@ mod tests {
         assert_eq!(summary.tradable_items, 2);
         assert_eq!(store.inventory_items(id).unwrap().len(), 2);
         assert_eq!(store.inventory_summaries().unwrap().len(), 1);
+
+        // BUFF 公开行情回填（人民币分与挂单量）。
+        store.apply_buff_quote(id, 730, "1", 15385, 14600, 8637, 167).unwrap();
+        let after_buff = store.inventory_items(id).unwrap();
+        let it = after_buff.iter().find(|x| x.assetid == "1").unwrap();
+        assert_eq!(it.sellprice_fen, 15385);
+        assert_eq!(it.buffbuy_fen, 14600);
+        assert_eq!(it.buff_sell_num, 8637);
+        assert_eq!(it.buff_buy_num, 167);
 
         store
             .mark_inventory_error(id, "76561199", "cookie expired")

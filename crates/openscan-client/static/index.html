@@ -201,6 +201,7 @@
           <thead>
             <tr>
               <th data-i18n="th_item"></th><th data-i18n="th_price"></th>
+              <th data-i18n="th_buff"></th>
               <th data-i18n="th_amount"></th><th data-i18n="th_item_tradable"></th>
               <th data-i18n="th_marketable"></th>
             </tr>
@@ -437,7 +438,7 @@ const I18N = {
     inv_detail: 'Details', inv_refresh_short: 'Stock', h_inventory: 'Inventory details',
     h_inventory_page: 'Inventory',
     inv_page_empty: 'No inventory cached yet. Refresh once for the bound accounts.',
-    th_item: 'Item', th_type: 'Type', th_price: 'Price', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
+    th_item: 'Item', th_type: 'Type', th_price: 'Steam', th_buff: 'BUFF', th_amount: 'Qty', th_item_tradable: 'Tradable', th_marketable: 'Marketable',
     msg_inv_refresh_ing: 'Refreshing inventory for account #{id}...',
     msg_inv_refresh_ok: 'Inventory refreshed: {n} items, {t} tradable.',
     msg_inv_refresh_fail: 'Inventory refresh failed: {e}',
@@ -550,7 +551,7 @@ const I18N = {
     inv_detail: '明细', inv_refresh_short: '库存', h_inventory: '库存明细',
     h_inventory_page: '库存管理',
     inv_page_empty: '还没有缓存库存，请先为已绑定账号刷新一次。',
-    th_item: '物品', th_type: '类型', th_price: '价格', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
+    th_item: '物品', th_type: '类型', th_price: 'Steam', th_buff: 'BUFF', th_amount: '数量', th_item_tradable: '可交易', th_marketable: '可上架',
     msg_inv_refresh_ing: '正在刷新账号 #{id} 的库存...',
     msg_inv_refresh_ok: '库存刷新完成：{n} 件，其中可交易 {t} 件。',
     msg_inv_refresh_fail: '库存刷新失败：{e}',
@@ -989,7 +990,7 @@ async function showInventoryInline(id) {
     }
     const itbody = $('inv-detail-tbody');
     if (!data.items || !data.items.length) {
-      itbody.innerHTML = '<tr><td colspan="5" class="empty">' + t('msg_inv_empty') + '</td></tr>';
+      itbody.innerHTML = '<tr><td colspan="6" class="empty">' + t('msg_inv_empty') + '</td></tr>';
       return;
     }
     for (const item of data.items) {
@@ -997,10 +998,21 @@ async function showInventoryInline(id) {
       totalSell += sell * Number(item.amount || 0);
       const rep = priceReports.find(r => r.assetid === item.assetid);
       const err = rep && rep.error ? rep.error : '';
+      const buffSell = Number(rep ? rep.buffsell : item.sellprice_fen) || 0;
+      const buffBuy = Number(rep ? rep.buffbuy : item.buffbuy_fen) || 0;
+      const buffSellNum = Number(rep ? rep.buffsellnum : item.buff_sell_num) || 0;
+      const buffBuyNum = Number(rep ? rep.buffbuynum : item.buff_buy_num) || 0;
+      const buffLines = [];
+      if (buffSell > 0) buffLines.push(t('lookup_buff_sell') + '：' + formatPrice(buffSell) +
+        (buffSellNum ? ' · ' + t('lookup_sell_count') + ' ' + buffSellNum : ''));
+      if (buffBuy > 0) buffLines.push(t('lookup_buff_buy') + '：' + formatPrice(buffBuy) +
+        (buffBuyNum ? ' · ' + t('lookup_buy_count') + ' ' + buffBuyNum : ''));
+      const buffCell = buffLines.length ? buffLines.join('<br>') : '-';
       const tr = document.createElement('tr');
       tr.innerHTML =
         '<td>' + escapeHtml(item.market_name || item.name) + '</td>' +
         '<td title="' + escapeHtml(err) + '">' + usd(sell) + '</td>' +
+        '<td>' + buffCell + '</td>' +
         '<td>' + item.amount + '</td>' +
         '<td>' + (item.tradable ? t('inv_status_ok') : t('inv_status_error')) + '</td>' +
         '<td>' + (item.marketable ? t('inv_status_ok') : t('inv_status_error')) + '</td>';

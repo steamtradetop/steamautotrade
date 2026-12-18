@@ -649,6 +649,9 @@ async fn price_all_inventory(
 
         let mut acct_priced = 0usize;
         let mut acct_failed = 0usize;
+        let mut steamsell = 0i64;
+        let mut steambuy = 0i64;
+        let mut steam_err = String::new();
         match scansteam::lookup_bulk(&st.store, &name, appid).await {
             Ok(outcome) => {
                 let q = outcome.quote;
@@ -661,41 +664,58 @@ async fn price_all_inventory(
                 );
                 // Persist the daily snapshot the same way the single lookup does.
                 let _ = st.store.save_price_history(appid, &name, &q);
+                steamsell = q.steamsell;
+                steambuy = q.steambuy;
                 if q.steamsell > 0 {
                     priced += 1;
                     acct_priced += 1;
                     total_sell_fen += q.steamsell * item.amount;
-                    item_reports.push(serde_json::json!({
-                        "assetid": item.assetid,
-                        "name": name,
-                        "steamsell": q.steamsell,
-                        "steambuy": q.steambuy,
-                        "error": "",
-                    }));
                 } else {
                     failed += 1;
                     acct_failed += 1;
-                    item_reports.push(serde_json::json!({
-                        "assetid": item.assetid,
-                        "name": name,
-                        "steamsell": 0,
-                        "steambuy": 0,
-                        "error": "无有效盘口价",
-                    }));
+                    steam_err = "无有效盘口价".to_string();
                 }
             }
             Err(diag) => {
                 failed += 1;
                 acct_failed += 1;
-                item_reports.push(serde_json::json!({
-                    "assetid": item.assetid,
-                    "name": name,
-                    "steamsell": 0,
-                    "steambuy": 0,
-                    "error": diag,
-                }));
+                steam_err = diag;
             }
         }
+
+        // BUFF 公开行情（独立容错）：失败不影响 Steam 估价，也不计入失败计数；
+        // 成功才回填，失败时保留上次 BUFF 值。
+        let mut buffsell = 0i64;
+        let mut buffbuy = 0i64;
+        let mut buffsellnum = 0i64;
+        let mut buffbuynum = 0i64;
+        if let Ok(bq) = buffscan::lookup_by_name(&st.store, &name, appid).await {
+            let _ = st.store.apply_buff_quote(
+                account_id,
+                appid,
+                &item.assetid,
+                bq.sellprice_fen,
+                bq.buyprice_fen,
+                bq.sellnum,
+                bq.buynum,
+            );
+            buffsell = bq.sellprice_fen;
+            buffbuy = bq.buyprice_fen;
+            buffsellnum = bq.sellnum;
+            buffbuynum = bq.buynum;
+        }
+
+        item_reports.push(serde_json::json!({
+            "assetid": item.assetid,
+            "name": name,
+            "steamsell": steamsell,
+            "steambuy": steambuy,
+            "buffsell": buffsell,
+            "buffbuy": buffbuy,
+            "buffsellnum": buffsellnum,
+            "buffbuynum": buffbuynum,
+            "error": steam_err,
+        }));
 
         if let Some(slot) = acct_counters.iter_mut().find(|(id, _, _)| *id == account_id) {
             slot.1 += acct_priced;
