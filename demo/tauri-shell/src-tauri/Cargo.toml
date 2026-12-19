@@ -1,0 +1,22 @@
+[package]
+name = "tauri-shell-demo"
+version = "0.1.0"
+description = "Steamtop Tauri shell demo (standalone build verification)"
+edition = "2021"
+
+# 独立 workspace：本 Demo 放在主仓库子目录下，必须用空 [workspace] 表
+# 脱离根 Cargo workspace，否则 cargo 会把它误并入主工程。
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+panic = "abort"
+lto = true
+strip = true
+codegen-units = 1

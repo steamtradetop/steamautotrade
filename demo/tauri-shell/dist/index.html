@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Steamtop Tauri Demo</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: #16181d;
+        color: #e8eaed;
+      }
+      .card {
+        width: 420px;
+        max-width: 90vw;
+        padding: 28px;
+        border: 1px solid #2a2d34;
+        border-radius: 14px;
+        background: #1f2229;
+      }
+      h1 {
+        font-size: 18px;
+        margin: 0 0 8px;
+      }
+      p.sub {
+        color: #9aa0aa;
+        font-size: 13px;
+        margin: 0 0 18px;
+      }
+      form {
+        display: flex;
+        gap: 8px;
+      }
+      input {
+        flex: 1;
+        padding: 10px 12px;
+        border: 1px solid #343842;
+        border-radius: 8px;
+        background: #16181d;
+        color: #e8eaed;
+      }
+      button {
+        padding: 10px 16px;
+        border: 0;
+        border-radius: 8px;
+        background: #3b82f6;
+        color: #fff;
+        cursor: pointer;
+      }
+      #message {
+        margin-top: 16px;
+        font-size: 14px;
+        color: #7ee2a8;
+        min-height: 20px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>Steamtop Tauri 外壳 Demo</h1>
+      <p class="sub">验证 Windows runner 上 Tauri 2 编译、webview 加载与前后端命令通道。</p>
+      <form id="form">
+        <input id="name" placeholder="输入名字…" />
+        <button type="submit">调用 Rust 命令</button>
+      </form>
+      <p id="message"></p>
+    </div>
+    <script>
+      const { invoke } = window.__TAURI__.core;
+      const form = document.querySelector('#form');
+      const nameEl = document.querySelector('#name');
+      const messageEl = document.querySelector('#message');
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = nameEl.value.trim() || 'steam trader';
+        try {
+          const reply = await invoke('greet', { name });
+          messageEl.textContent = reply;
+        } catch (err) {
+          messageEl.textContent = '调用失败: ' + err;
+        }
+      });
+    </script>
+  </body>
+</html>
