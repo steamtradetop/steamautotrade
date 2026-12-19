@@ -19,3 +19,10 @@ cf-worker/price-snapshot/prices.json.gz
 cf-worker/price-snapshot/manifest.json
 # 生产库只读导出的种子数据（含真实价格，不进开源仓）
 cf-worker/price-snapshot/seed/
+# m78 知识库派生索引（SQLite 可由 Markdown 文件重建）
+*-wal
+*-shm
+.qmd/
+
+# m78 GGUF 模型（~2.2GB，不进开源仓）
+m78project/models/
