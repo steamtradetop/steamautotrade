@@ -105,6 +105,73 @@ pub fn plan_sell_adjust(
     }
 }
 
+/// 买入跟价目标判定（纯计算；跟到 BUFF 最高求购价平，不主动抬价追高）。
+///
+/// 口径（客户拍板）：
+/// - 目标价 = BUFF 最高求购现价（人民币分）；
+/// - 现价 ≤ 用户最高价才跟；现价高于最高价 → 不收、不改；
+/// - 自己出价已不低于市场最高买单 → 保持，不抬价追高；
+/// - 无现价数据 → 不动。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuyAdjustAction {
+    /// 无现价数据，不动。
+    NoQuote,
+    /// 现价高于用户最高价，避免追高，不收。
+    AboveCeiling {
+        market_fen: i64,
+        ceiling_fen: i64,
+    },
+    /// 自己出价已不低于市场最高买单，保持不动。
+    KeepOwn {
+        target_fen: i64,
+        current_fen: i64,
+    },
+    /// 目标价与当前出价一致，无需改。
+    Same {
+        target_fen: i64,
+    },
+    /// 需要调整到目标价（跟到现价平）。
+    Change {
+        target_fen: i64,
+        current_fen: i64,
+    },
+}
+
+/// 计算单件求购单的跟价目标。
+///
+/// `current_fen`：自己挂的求购价（人民币分）；`market_buy_fen`：BUFF 最高求购现价（人民币分）；
+/// `ceiling_fen`：用户最高价（人民币分；0 = 不限）。
+pub fn plan_buy_adjust(
+    current_fen: i64,
+    market_buy_fen: i64,
+    ceiling_fen: i64,
+) -> BuyAdjustAction {
+    if market_buy_fen <= 0 {
+        return BuyAdjustAction::NoQuote;
+    }
+    if ceiling_fen > 0 && market_buy_fen > ceiling_fen {
+        return BuyAdjustAction::AboveCeiling {
+            market_fen: market_buy_fen,
+            ceiling_fen,
+        };
+    }
+    if current_fen > 0 && market_buy_fen < current_fen {
+        return BuyAdjustAction::KeepOwn {
+            target_fen: market_buy_fen,
+            current_fen,
+        };
+    }
+    if market_buy_fen == current_fen {
+        return BuyAdjustAction::Same {
+            target_fen: market_buy_fen,
+        };
+    }
+    BuyAdjustAction::Change {
+        target_fen: market_buy_fen,
+        current_fen,
+    }
+}
+
 /// 单件底价 / 上限（人民币分）；0 表示该侧不限（继承全局默认后仍为 0）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PriceLimits {
@@ -279,6 +346,88 @@ pub fn decide_with_limits(
         below_floor,
         above_ceiling,
         reason,
+    }
+}
+
+/// 跨平台比价报表的纯计算指标（本地已扫价饰品，买卖双向）。
+/// 单位铁律同 `Quote`：Steam 盘口为美分，BUFF 价为人民币分；`buy_steam_rmb_fen` 为 Steam 买一折人民币分。
+#[derive(Debug, Clone, Default)]
+pub struct CompareMetrics {
+    pub steamsell: i64,
+    pub steambuy: i64,
+    pub steamsellnum: i64,
+    pub steambuynum: i64,
+    pub buffsell: i64,
+    pub buffbuy: i64,
+    pub buff_sell_num: i64,
+    pub buff_buy_num: i64,
+    /// 卖 BUFF 利润率（%）
+    pub sell_buff_pct: f64,
+    /// 卖 Steam 利润率（%）
+    pub sell_steam_pct: f64,
+    /// 卖出侧最优利润率（%，两侧取大）
+    pub sell_best_pct: f64,
+    /// 保守建议卖价（人民币分；0 = 暂无有效卖价）
+    pub suggested_sell_fen: i64,
+    /// BUFF 求购价（人民币分）
+    pub buy_buff_fen: i64,
+    /// Steam 买一折人民币分
+    pub buy_steam_rmb_fen: i64,
+    /// 买入参考价（两侧买入取小，人民币分）
+    pub buy_best_fen: i64,
+    /// 两侧买入价差（%，高侧相对低侧的空间）
+    pub buy_spread_pct: f64,
+    /// 买入价较高一侧：`buff` / `steam` / 空（无买入盘口）
+    pub buy_high_side: String,
+    pub has_sell: bool,
+    pub has_buy: bool,
+}
+
+/// 基于单件行情算双向比价指标。卖出侧复用 `decide` 口径，买入侧补两侧买入价差。
+pub fn compare_metrics(q: &Quote, usd_rate: f64) -> CompareMetrics {
+    let rate = if usd_rate > 0.0 { usd_rate } else { DEFAULT_USD_RATE };
+    let d = decide(q, rate);
+
+    let steam_buy_rmb = nonempty(q.steambuy)
+        .map(|v| (v * rate).round() as i64)
+        .unwrap_or(0);
+
+    let (buy_best_fen, buy_spread_pct, buy_high_side) =
+        match (nonempty(q.buffbuy), nonempty(steam_buy_rmb)) {
+            (Some(b), Some(s)) => {
+                let (high, low, side) = if b >= s { (b, s, "buff") } else { (s, b, "steam") };
+                let spread = if low > 0.0 { (high - low) / low * 100.0 } else { 0.0 };
+                (low.round() as i64, spread, side.to_string())
+            }
+            (Some(b), None) => (b.round() as i64, 0.0, "buff".to_string()),
+            (None, Some(s)) => (s.round() as i64, 0.0, "steam".to_string()),
+            (None, None) => (0, 0.0, String::new()),
+        };
+
+    let sell_best_pct = d.s2b.max(d.b2s);
+    let has_sell = q.buffsell > 0 || q.steamsell > 0;
+    let has_buy = q.buffbuy > 0 || q.steambuy > 0;
+
+    CompareMetrics {
+        steamsell: q.steamsell,
+        steambuy: q.steambuy,
+        steamsellnum: q.steamsellnum,
+        steambuynum: q.steambuynum,
+        buffsell: q.buffsell,
+        buffbuy: q.buffbuy,
+        buff_sell_num: q.buff_sell_num,
+        buff_buy_num: q.buff_buy_num,
+        sell_buff_pct: d.s2b,
+        sell_steam_pct: d.b2s,
+        sell_best_pct,
+        suggested_sell_fen: d.suggested_price,
+        buy_buff_fen: q.buffbuy,
+        buy_steam_rmb_fen: steam_buy_rmb,
+        buy_best_fen,
+        buy_spread_pct,
+        buy_high_side,
+        has_sell,
+        has_buy,
     }
 }
 
@@ -477,5 +626,96 @@ mod tests {
             SellAdjustAction::Change { target_fen, .. } => assert_eq!(target_fen, 800),
             other => panic!("expected Change, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn buy_adjust_no_quote_when_market_empty() {
+        assert_eq!(
+            plan_buy_adjust(500, 0, 0),
+            BuyAdjustAction::NoQuote
+        );
+    }
+
+    #[test]
+    fn buy_adjust_above_ceiling_skips() {
+        match plan_buy_adjust(500, 600, 500) {
+            BuyAdjustAction::AboveCeiling { market_fen, ceiling_fen } => {
+                assert_eq!(market_fen, 600);
+                assert_eq!(ceiling_fen, 500);
+            }
+            other => panic!("expected AboveCeiling, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn buy_adjust_keeps_own_higher_bid() {
+        // 自己出价 700 已高于市场最高买单 600 → 保持，不抬价。
+        match plan_buy_adjust(700, 600, 0) {
+            BuyAdjustAction::KeepOwn { target_fen, current_fen } => {
+                assert_eq!(target_fen, 600);
+                assert_eq!(current_fen, 700);
+            }
+            other => panic!("expected KeepOwn, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn buy_adjust_same_price_no_change() {
+        assert_eq!(
+            plan_buy_adjust(600, 600, 0),
+            BuyAdjustAction::Same { target_fen: 600 }
+        );
+    }
+
+    #[test]
+    fn buy_adjust_changes_to_market() {
+        // 自己 500 低于市场最高买单 600 → 跟到现价平。
+        match plan_buy_adjust(500, 600, 0) {
+            BuyAdjustAction::Change { target_fen, current_fen } => {
+                assert_eq!(target_fen, 600);
+                assert_eq!(current_fen, 500);
+            }
+            other => panic!("expected Change, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn buy_adjust_at_ceiling_is_allowed() {
+        // 现价正好等于上限 → 不高于上限，允许跟价。
+        match plan_buy_adjust(500, 600, 600) {
+            BuyAdjustAction::Change { target_fen, .. } => assert_eq!(target_fen, 600),
+            other => panic!("expected Change, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn compare_buy_spread_picks_high_side() {
+        // Steam 买一 100 美分 × 5.0 = 500 分；BUFF 求购 600 分 → BUFF 侧高，价差 20%。
+        let q = Quote {
+            hashname: "x".into(),
+            steamsell: 150,
+            steambuy: 100,
+            steambuynum: 4,
+            steamsellnum: 2,
+            buffsell: 800,
+            buffbuy: 600,
+            buff_sell_num: 3,
+            buff_buy_num: 5,
+            buyrmb: 0,
+        };
+        let m = compare_metrics(&q, 5.0);
+        assert_eq!(m.buy_steam_rmb_fen, 500);
+        assert_eq!(m.buy_best_fen, 500);
+        assert_eq!(m.buy_high_side, "buff");
+        assert!((m.buy_spread_pct - 20.0).abs() < 0.01);
+        assert!(m.has_sell && m.has_buy);
+    }
+
+    #[test]
+    fn compare_empty_when_no_quotes() {
+        let q = Quote::default();
+        let m = compare_metrics(&q, 5.0);
+        assert!(!m.has_sell && !m.has_buy);
+        assert_eq!(m.buy_high_side, "");
     }
 }

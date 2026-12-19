@@ -271,6 +271,32 @@ fn read_sell_order_row(r: &Row<'_>) -> rusqlite::Result<SellOrderRecord> {
         uptime: r.get(9)?,
     })
 }
+
+/// 本机 BUFF 在挂求购单快照（人民币分）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct BuyOrderRecord {
+    pub orderid: String,
+    pub account_id: i64,
+    pub suser: String,
+    pub buffid: i64,
+    pub market_hash_name: String,
+    pub myval: i64,
+    pub num: i64,
+    pub uptime: String,
+}
+
+fn read_buy_order_row(r: &Row<'_>) -> rusqlite::Result<BuyOrderRecord> {
+    Ok(BuyOrderRecord {
+        orderid: r.get(0)?,
+        account_id: r.get(1)?,
+        suser: r.get(2)?,
+        buffid: r.get(3)?,
+        market_hash_name: r.get(4)?,
+        myval: r.get(5)?,
+        num: r.get(6)?,
+        uptime: r.get(7)?,
+    })
+}
 /// 本地价格快照状态（供前端展示缓存版本与覆盖情况）。
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct BasicStatus {
@@ -322,6 +348,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/steam_strategy_holding.sql"),
             include_str!("../../../sqlfile/openscan/strategy_price_limit.sql"),
             include_str!("../../../sqlfile/openscan/buff_order_selling.sql"),
+            include_str!("../../../sqlfile/openscan/buff_order_buying.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -788,6 +815,57 @@ impl LocalAccountStore {
             .map_err(|e| format!("failed to prepare inventory item query: {}", e))?;
         let rows = stmt
             .query_map(params![account_id], |r| {
+                let tradable: i64 = r.get(7)?;
+                let marketable: i64 = r.get(8)?;
+                Ok(InventoryItem {
+                    assetid: r.get(0)?,
+                    classid: r.get(1)?,
+                    instanceid: r.get(2)?,
+                    name: r.get(3)?,
+                    market_name: r.get(4)?,
+                    item_type: r.get(5)?,
+                    amount: r.get(6)?,
+                    tradable: tradable != 0,
+                    marketable: marketable != 0,
+                    icon_url: r.get(9)?,
+                    sellprice_fen: r.get(10)?,
+                    buffbuy_fen: r.get(11)?,
+                    buff_sell_num: r.get(12)?,
+                    buff_buy_num: r.get(13)?,
+                    steamsell: r.get(14)?,
+                    steambuy: r.get(15)?,
+                    steambuynum: r.get(16)?,
+                    steamsellnum: r.get(17)?,
+                    price_at: r.get(18)?,
+                    raw_json: String::new(),
+                })
+            })
+            .map_err(|e| format!("failed to query inventory items: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read inventory item row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 跨账号读取全部本地库存明细（比价报表用；同名饰品由调用方聚合去重）。
+    pub fn all_inventory_items(&self) -> Result<Vec<InventoryItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT assetid, classid, instanceid, name, market_name, item_type,
+                        amount, tradable, marketable, icon_url, sellprice_fen,
+                        buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy,
+                        steambuynum, steamsellnum, price_at
+                 FROM inventory_item
+                 ORDER BY market_name, assetid",
+            )
+            .map_err(|e| format!("failed to prepare inventory item query: {}", e))?;
+        let rows = stmt
+            .query_map([], |r| {
                 let tradable: i64 = r.get(7)?;
                 let marketable: i64 = r.get(8)?;
                 Ok(InventoryItem {
@@ -1815,6 +1893,73 @@ impl LocalAccountStore {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|e| format!("failed to read sell order row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 用远程快照替换某账号的求购单（先清后插，快照语义）。
+    pub fn replace_buy_orders(
+        &self,
+        account_id: i64,
+        suser: &str,
+        orders: &[BuyOrderRecord],
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        conn.execute(
+            "DELETE FROM buff_order_buying WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("failed to clear buy orders: {}", e))?;
+        for o in orders {
+            conn.execute(
+                "INSERT INTO buff_order_buying
+                    (orderid, account_id, suser, buffid, market_hash_name, myval, num, uptime)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    o.orderid, account_id, suser, o.buffid, o.market_hash_name,
+                    o.myval, o.num, now
+                ],
+            )
+            .map_err(|e| format!("failed to insert buy order: {}", e))?;
+        }
+        Ok(())
+    }
+
+    /// 列出求购单；`account_id` 为 None 时返回全部。
+    pub fn list_buy_orders(&self, account_id: Option<i64>) -> Result<Vec<BuyOrderRecord>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = match account_id {
+            Some(_) => conn
+                .prepare(
+                    "SELECT orderid, account_id, suser, buffid, market_hash_name, myval, num, uptime
+                     FROM buff_order_buying WHERE account_id = ?1 ORDER BY myval DESC",
+                )
+                .map_err(|e| format!("failed to prepare buy orders query: {}", e))?,
+            None => conn
+                .prepare(
+                    "SELECT orderid, account_id, suser, buffid, market_hash_name, myval, num, uptime
+                     FROM buff_order_buying ORDER BY account_id, myval DESC",
+                )
+                .map_err(|e| format!("failed to prepare buy orders query: {}", e))?,
+        };
+        let rows = match account_id {
+            Some(id) => stmt
+                .query_map(params![id], read_buy_order_row)
+                .map_err(|e| format!("failed to query buy orders: {}", e))?,
+            None => stmt
+                .query_map([], read_buy_order_row)
+                .map_err(|e| format!("failed to query buy orders: {}", e))?,
+        };
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read buy order row: {}", e))?);
         }
         Ok(out)
     }

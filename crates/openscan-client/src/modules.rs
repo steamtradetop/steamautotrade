@@ -19,6 +19,7 @@ pub const MODULE_ACCOUNTS: &str = "accounts";
 pub const MODULE_INVENTORY: &str = "inventory";
 pub const MODULE_PRICING: &str = "pricing";
 pub const MODULE_STRATEGY: &str = "strategy";
+pub const MODULE_COMPARE: &str = "compare";
 pub const MODULE_SETTINGS: &str = "settings";
 pub const MODULE_ABOUT: &str = "about";
 
@@ -83,6 +84,15 @@ pub const MODULES: &[ModuleDef] = &[
         placeholder: false,
         label_key: "nav_strategy",
         desc_key: "strategy_desc",
+    },
+    ModuleDef {
+        // 跨平台比价报表：本地已扫价饰品并列买卖双向价差/利润率，供选品参考，不下单。
+        id: MODULE_COMPARE,
+        depends_on: &[MODULE_INVENTORY, MODULE_PRICING],
+        default_enabled: false,
+        placeholder: false,
+        label_key: "nav_compare",
+        desc_key: "compare_desc",
     },
     ModuleDef {
         id: MODULE_SETTINGS,

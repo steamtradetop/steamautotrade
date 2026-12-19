@@ -113,6 +113,7 @@
       <button class="nav-item" data-page="inventory" data-i18n="nav_inventory" hidden></button>
       <button class="nav-item" data-page="pricing" data-i18n="nav_pricing" hidden></button>
       <button class="nav-item" data-page="strategy" data-i18n="nav_strategy" hidden></button>
+      <button class="nav-item" data-page="compare" data-i18n="nav_compare" hidden></button>
       <button class="nav-item" data-page="settings" data-i18n="nav_settings" hidden></button>
       <button class="nav-item" data-page="about" data-i18n="nav_about" hidden></button>
     </nav>
@@ -302,6 +303,68 @@
         <div id="so-msg" class="msg"></div>
         <p class="note" data-i18n="so_note"></p>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_buy_orders"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-bo-refresh" data-i18n="btn_bo_refresh"></button>
+            <button id="btn-bo-plan" data-i18n="btn_bo_plan"></button>
+            <button class="danger" id="btn-bo-apply" data-i18n="btn_bo_apply"></button>
+          </div>
+        </div>
+        <div id="bo-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="bo-check-all"></th>
+              <th data-i18n="th_item"></th>
+              <th data-i18n="th_bo_current"></th>
+              <th data-i18n="th_bo_market"></th>
+              <th data-i18n="th_bo_action"></th>
+              <th data-i18n="th_bo_target"></th>
+              <th data-i18n="th_bo_reason"></th>
+            </tr>
+          </thead>
+          <tbody id="bo-tbody"></tbody>
+        </table>
+        <div id="bo-empty" class="empty" style="display:none" data-i18n="bo_empty"></div>
+        <div id="bo-msg" class="msg"></div>
+        <p class="note" data-i18n="bo_note"></p>
+      </div>
+    </section>
+
+    <section id="page-compare" class="page" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_compare"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-cmp-sell" data-i18n="btn_cmp_by_sell"></button>
+            <button class="ghost" id="btn-cmp-buy" data-i18n="btn_cmp_by_buy"></button>
+            <button class="ghost" id="btn-cmp-refresh" data-i18n="btn_cmp_refresh"></button>
+          </div>
+        </div>
+        <div id="cmp-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_item"></th>
+              <th data-i18n="th_cmp_steam_sell"></th>
+              <th data-i18n="th_cmp_steam_buy"></th>
+              <th data-i18n="th_cmp_buff_sell"></th>
+              <th data-i18n="th_cmp_buff_buy"></th>
+              <th data-i18n="th_cmp_sell_pct"></th>
+              <th data-i18n="th_cmp_buy_price"></th>
+              <th data-i18n="th_cmp_buy_spread"></th>
+              <th data-i18n="th_amount"></th>
+            </tr>
+          </thead>
+          <tbody id="cmp-tbody"></tbody>
+        </table>
+        <div id="cmp-empty" class="empty" style="display:none" data-i18n="cmp_empty"></div>
+        <div id="cmp-msg" class="msg"></div>
+        <p class="note" data-i18n="cmp_note"></p>
+      </div>
     </section>
 
     <section id="page-settings" class="page" hidden>
@@ -444,7 +507,7 @@ function stopBuffPoll() { if (buffPollTimer) { clearInterval(buffPollTimer); buf
 
 const I18N = {
   en: {
-    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_strategy: 'Sell advice', nav_settings: 'General settings', nav_about: 'About',
+    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_strategy: 'Sell advice', nav_compare: 'Compare', nav_settings: 'General settings', nav_about: 'About',
     side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam toolkit · modules are turned on in the app market · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_market: 'App market',
@@ -454,10 +517,18 @@ const I18N = {
     inventory_desc: 'Read-only CS2 inventory snapshot for the bound accounts.',
     pricing_desc: 'Scan the public Steam market locally; prices may also be served back from the center.',
     strategy_desc: 'Local sell advice: tier, direction and suggested price are computed on this machine; no order is placed.',
+    compare_desc: 'Cross-platform compare of locally priced items: Steam and BUFF listing/buy quotes side by side, with sell margin and buy spread for selection. No order is placed.',
     h_strategy: 'Sell advice', btn_strategy_refresh: 'Refresh',
     strategy_empty: 'No advice yet — run batch pricing in Inventory first.',
     strategy_note: 'Advice is computed locally after batch pricing. It is a suggestion only; the open-source client never places an order automatically.',
     th_strategy_dir: 'Direction', th_strategy_price: 'Suggested price', th_strategy_s2b: 'Margin sell BUFF', th_strategy_b2s: 'Margin sell Steam', th_strategy_tier: 'Tier', th_strategy_next: 'Next review', th_strategy_note: 'Note',
+    h_compare: 'Price compare',
+    btn_cmp_by_sell: 'By sell margin', btn_cmp_by_buy: 'By buy spread', btn_cmp_refresh: 'Refresh',
+    th_cmp_steam_sell: 'Steam listing', th_cmp_steam_buy: 'Steam buying', th_cmp_buff_sell: 'BUFF listing', th_cmp_buff_buy: 'BUFF buying',
+    th_cmp_sell_pct: 'Best sell margin', th_cmp_buy_price: 'Buy reference', th_cmp_buy_spread: 'Buy spread',
+    cmp_empty: 'No priced items yet — run batch pricing in Inventory first.',
+    cmp_note: 'Compare is computed locally from cached quotes. Steam prices are US cents; BUFF prices are CNY fen. For reference only; the client never places an order.',
+    cmp_side_buff: 'BUFF', cmp_side_steam: 'Steam',
     dir_sell_steam: 'Sell Steam', dir_sell_buff: 'Sell BUFF', dir_skip: 'Hold off',
     settings_desc: 'Proxy and SDA salt used by the login flow.',
     about_desc: 'About this client and its local-only data promise.',
@@ -586,10 +657,22 @@ const I18N = {
     so_apply_ing: 'Applying repricing (sequential, with delay)…',
     so_apply_ok: 'Repriced {n} listing(s) successfully.',
     so_apply_partial: 'Done: {ok}/{t} succeeded; check the messages for failures.',
-    so_note: 'Target price tracks the BUFF lowest listing; it never undercuts the market by a fixed step or one cent. Listings below your minimum floor are left unchanged. Repricing runs only when you click the button.'
+    so_note: 'Target price tracks the BUFF lowest listing; it never undercuts the market by a fixed step or one cent. Listings below your minimum floor are left unchanged. Repricing runs only when you click the button.',
+    h_buy_orders: 'Buy offers',
+    btn_bo_refresh: 'Refresh offers', btn_bo_plan: 'Plan follow-up', btn_bo_apply: 'Follow up',
+    th_bo_current: 'My offer', th_bo_market: 'Top buy price', th_bo_action: 'Action', th_bo_target: 'Target', th_bo_reason: 'Reason',
+    bo_empty: 'No buy offers yet.', bo_no_account: 'No account bound yet.', bo_none_selected: 'No offer selected to follow up.',
+    bo_action_change: 'Follow up', bo_action_same: 'Same', bo_action_keep_own: 'Keep', bo_action_above_ceiling: 'Above ceiling', bo_action_no_quote: 'No quote',
+    bo_plan_ing: 'Reading top buy prices for every offer…',
+    bo_plan_ok: '{n} of {t} offers can follow the top buy price; the rest stay as-is.',
+    bo_confirm: 'Follow up on {n} offer(s)? This cancels your old buy offer and relists a new one on BUFF.',
+    bo_apply_ing: 'Relisting buy offers (sequential, with delay)…',
+    bo_apply_ok: 'Followed up on {n} offer(s) successfully.',
+    bo_apply_partial: 'Done: {ok}/{t} succeeded; check the messages for failures.',
+    bo_note: 'Follow-up price tracks the BUFF highest buy offer; it never raises your bid by a fixed step or one cent. Offers above your maximum ceiling are left unchanged. Planning runs only when you click the button.'
   },
   zh: {
-    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_settings: '通用设置', nav_about: '关于我们',
+    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_compare: '比价报表', nav_settings: '通用设置', nav_about: '关于我们',
     side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 工具箱 · 模块在应用市场里按需开启 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_market: '应用市场',
@@ -599,10 +682,18 @@ const I18N = {
     inventory_desc: '读取已绑定账号的 CS2 库存快照（只读）。',
     pricing_desc: '本地扫描 Steam 公开行情，也可从中心获取价格。',
     strategy_desc: '本地卖出建议：层级、方向与建议价在本机计算，不自动下单。',
+    compare_desc: '本地已扫价饰品的跨平台比价：并列 Steam 与 BUFF 在售/求购价量，给出卖出利润率与买入价差供选品参考，不下单。',
     h_strategy: '卖出建议', btn_strategy_refresh: '刷新',
     strategy_empty: '暂无建议结果——请先在库存管理中执行批量估价。',
     strategy_note: '建议在批量估价完成后于本机计算，仅供参考；开源客户端不会自动下单。',
     th_strategy_dir: '方向', th_strategy_price: '建议价', th_strategy_s2b: '卖BUFF利润率', th_strategy_b2s: '卖Steam利润率', th_strategy_tier: '层级', th_strategy_next: '下次可评', th_strategy_note: '说明',
+    h_compare: '比价报表',
+    btn_cmp_by_sell: '按卖出利润率', btn_cmp_by_buy: '按买入价差', btn_cmp_refresh: '刷新',
+    th_cmp_steam_sell: 'Steam 在售', th_cmp_steam_buy: 'Steam 求购', th_cmp_buff_sell: 'BUFF 在售', th_cmp_buff_buy: 'BUFF 求购',
+    th_cmp_sell_pct: '卖出最优利润率', th_cmp_buy_price: '买入参考价', th_cmp_buy_spread: '买入价差',
+    cmp_empty: '暂无可比价饰品——请先在库存管理中执行批量估价。',
+    cmp_note: '比价基于本机缓存行情在本地计算。Steam 价为美元美分，BUFF 价为人民币分。仅供参考，客户端不会自动下单。',
+    cmp_side_buff: 'BUFF', cmp_side_steam: 'Steam',
     dir_sell_steam: '卖 Steam', dir_sell_buff: '卖 BUFF', dir_skip: '观望',
     settings_desc: '登录流程用到的代理与 SDA salt 设置。',
     about_desc: '关于本客户端与“数据只存本机”的说明。',
@@ -730,7 +821,19 @@ const I18N = {
     so_apply_ing: '正在逐条改价（顺序执行、间隔节流）…',
     so_apply_ok: '已成功改价 {n} 条。',
     so_apply_partial: '完成：{ok}/{t} 条成功，失败条目见说明。',
-    so_note: '目标价跟到 BUFF 最低在售价，不按固定档位或一分钱主动杀价；低于你设定最低价的在售单保持不改。改价只在你点按钮时执行。'
+    so_note: '目标价跟到 BUFF 最低在售价，不按固定档位或一分钱主动杀价；低于你设定最低价的在售单保持不改。改价只在你点按钮时执行。',
+    h_buy_orders: '求购单管理',
+    btn_bo_refresh: '拉取求购单', btn_bo_plan: '生成跟价计划', btn_bo_apply: '一键跟价',
+    th_bo_current: '当前出价', th_bo_market: '最高求购价', th_bo_action: '判定', th_bo_target: '目标价', th_bo_reason: '说明',
+    bo_empty: '暂无求购单。', bo_no_account: '尚未绑定账号。', bo_none_selected: '未选择要跟进的求购单。',
+    bo_action_change: '可跟价', bo_action_same: '持平', bo_action_keep_own: '保持', bo_action_above_ceiling: '高于最高价', bo_action_no_quote: '无现价',
+    bo_plan_ing: '正在逐条读取最高求购价…',
+    bo_plan_ok: '{t} 条求购单中，{n} 条可跟到最高求购价，其余保持不变。',
+    bo_confirm: '确认跟进 {n} 条求购单？这会撤掉旧求购单并在 BUFF 重新挂新单。',
+    bo_apply_ing: '正在逐条撤旧挂新（顺序执行、间隔节流）…',
+    bo_apply_ok: '已成功跟进 {n} 条。',
+    bo_apply_partial: '完成：{ok}/{t} 条成功，失败条目见说明。',
+    bo_note: '跟价目标跟到 BUFF 最高求购价，不按固定档位或一分钱主动抬价；高于你设定最高价的求购单保持不改。计划只在你点按钮时生成。'
   }
 };
 
@@ -774,7 +877,8 @@ function refreshPageData(page) {
   switch (page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
-    case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); break;
+    case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); loadBuyOrders(); break;
+    case 'compare': loadCompare(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
     default: break;
@@ -1142,7 +1246,7 @@ async function loadSellOrders() {
   setMsg($('so-msg'), '', true);
   if (!acc) { $('so-empty').style.display = 'block'; $('so-empty').textContent = t('so_no_account'); return; }
   try {
-    const res = await api('/api/accounts/' + acc.id + '/sell-orders');
+    const res = await api('/api/sell-orders?account_id=' + acc.id);
     soPlans = (res.items || []).map(o => ({
       ...o,
       action: o.action || '',
@@ -1198,6 +1302,168 @@ async function applySellOrders() {
     try { await api('/api/accounts/' + acc.id + '/sell-orders/refresh', { method: 'POST' }); } catch (e) { /* 快照刷新失败不阻断 */ }
     await loadSellOrders();
   } catch (e) { setMsg($('so-msg'), e.message, false); }
+}
+
+// ---- 求购单管理（买入跟价）----
+let boPlans = [];
+
+function boActionLabel(a) {
+  return t('bo_action_' + (a || 'no_quote'));
+}
+
+function renderBuyOrders() {
+  const tbody = $('bo-tbody');
+  tbody.innerHTML = '';
+  $('bo-empty').style.display = boPlans.length ? 'none' : 'block';
+  for (const o of boPlans) {
+    const tr = document.createElement('tr');
+    const canCheck = o.action === 'change';
+    const checked = canCheck ? 'checked' : '';
+    const disabled = canCheck ? '' : 'disabled';
+    const pillCls = o.action === 'change' ? 'ok' : 'off';
+    tr.innerHTML =
+      '<td><input type="checkbox" class="bo-check" data-order="' + escapeHtml(o.orderid) + '" ' + checked + ' ' + disabled + '></td>' +
+      '<td>' + escapeHtml(o.market_hash_name || o.orderid) + '</td>' +
+      '<td>' + formatPrice(o.myval) + '</td>' +
+      '<td>' + formatPrice(o.market_buy_fen) + '</td>' +
+      '<td><span class="pill ' + pillCls + '">' + boActionLabel(o.action) + '</span></td>' +
+      '<td>' + formatPrice(o.target_fen) + '</td>' +
+      '<td>' + escapeHtml(o.reason || '') + '</td>';
+    tbody.appendChild(tr);
+  }
+  const allBox = $('bo-check-all');
+  const boxes = tbody.querySelectorAll('.bo-check');
+  allBox.onchange = () => { boxes.forEach(c => { if (!c.disabled) c.checked = allBox.checked; }); };
+}
+
+async function loadBuyOrders() {
+  if (!isEnabled('strategy')) return;
+  const acc = activeAccount();
+  $('bo-tbody').innerHTML = '';
+  $('bo-empty').style.display = 'none';
+  setMsg($('bo-msg'), '', true);
+  if (!acc) { $('bo-empty').style.display = 'block'; $('bo-empty').textContent = t('bo_no_account'); return; }
+  try {
+    const res = await api('/api/buy-orders?account_id=' + acc.id);
+    boPlans = (res.items || []).map(o => ({
+      ...o,
+      action: o.action || '',
+      target_fen: o.target_fen || 0,
+      market_buy_fen: o.market_buy_fen || 0,
+      reason: o.reason || ''
+    }));
+    renderBuyOrders();
+  } catch (e) { setMsg($('bo-msg'), e.message, false); }
+}
+
+async function refreshBuyOrders() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('bo-msg'), t('bo_no_account'), false); return; }
+  setMsg($('bo-msg'), t('bo_plan_ing'), true);
+  try {
+    await api('/api/accounts/' + acc.id + '/buy-orders/refresh', { method: 'POST' });
+    await loadBuyOrders();
+  } catch (e) { setMsg($('bo-msg'), e.message, false); }
+}
+
+async function planBuyOrders() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('bo-msg'), t('bo_no_account'), false); return; }
+  setMsg($('bo-msg'), t('bo_plan_ing'), true);
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/buy-orders/plan');
+    boPlans = res.items || [];
+    renderBuyOrders();
+    const n = boPlans.filter(o => o.action === 'change').length;
+    setMsg($('bo-msg'), t('bo_plan_ok', { n: n, t: boPlans.length }), true);
+  } catch (e) { setMsg($('bo-msg'), e.message, false); }
+}
+
+async function applyBuyOrders() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('bo-msg'), t('bo_no_account'), false); return; }
+  const boxes = document.querySelectorAll('.bo-check:checked');
+  const orders = [];
+  boxes.forEach(b => {
+    const o = boPlans.find(x => x.orderid === b.getAttribute('data-order'));
+    if (o && o.action === 'change') {
+      orders.push({ order_id: o.orderid, buffid: o.buffid, num: o.num || 1, target_fen: o.target_fen });
+    }
+  });
+  if (!orders.length) { setMsg($('bo-msg'), t('bo_none_selected'), false); return; }
+  if (!confirm(t('bo_confirm', { n: orders.length }))) return;
+  setMsg($('bo-msg'), t('bo_apply_ing'), true);
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/buy-orders/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orders })
+    });
+    const results = res.results || [];
+    const fail = results.filter(r => !r.ok);
+    if (fail.length) {
+      setMsg($('bo-msg'), t('bo_apply_partial', { ok: res.ok_count, t: res.total }), false);
+    } else {
+      setMsg($('bo-msg'), t('bo_apply_ok', { n: res.ok_count }), true);
+    }
+    // 跟价完成后重新拉取远端快照，回写本地最新挂价。
+    try { await api('/api/accounts/' + acc.id + '/buy-orders/refresh', { method: 'POST' }); } catch (e) { /* 快照刷新失败不阻断 */ }
+    await loadBuyOrders();
+  } catch (e) { setMsg($('bo-msg'), e.message, false); }
+}
+
+// ---- 跨平台比价报表（本地已扫价饰品，买卖双向；只读不下单）----
+let cmpSort = 'sell';
+let cmpRows = [];
+
+async function loadCompare() {
+  if (!isEnabled('compare')) return;
+  $('cmp-tbody').innerHTML = '';
+  $('cmp-empty').style.display = 'none';
+  setMsg($('cmp-msg'), '', true);
+  try {
+    const res = await api('/api/report/compare?sort=' + cmpSort);
+    cmpRows = res.items || [];
+    renderCompare();
+  } catch (e) { setMsg($('cmp-msg'), e.message, false); }
+}
+
+function renderCompare() {
+  const tb = $('cmp-tbody');
+  tb.innerHTML = '';
+  if (!cmpRows.length) { $('cmp-empty').style.display = 'block'; return; }
+  for (const it of cmpRows) {
+    const steamSell = Number(it.steamsell) || 0;
+    const steamBuy = Number(it.steambuy) || 0;
+    const buffSell = Number(it.buffsell) || 0;
+    const buffBuy = Number(it.buffbuy) || 0;
+    const sellCell = steamSell ? usd(steamSell) + (Number(it.steamsellnum) ? ' · ' + it.steamsellnum : '') : '-';
+    const buyCell = steamBuy ? usd(steamBuy) + (Number(it.steambuynum) ? ' · ' + it.steambuynum : '') : '-';
+    const buffSellCell = buffSell ? formatPrice(buffSell) + (Number(it.buff_sell_num) ? ' · ' + it.buff_sell_num : '') : '-';
+    const buffBuyCell = buffBuy ? formatPrice(buffBuy) + (Number(it.buff_buy_num) ? ' · ' + it.buff_buy_num : '') : '-';
+    const sellPct = Number(it.sell_best_pct) || 0;
+    const buyBest = Number(it.buy_best_fen) || 0;
+    const spread = Number(it.buy_spread_pct) || 0;
+    const side = it.buy_high_side === 'buff' ? t('cmp_side_buff') : it.buy_high_side === 'steam' ? t('cmp_side_steam') : '';
+    const spreadCell = spread > 0 ? spread.toFixed(1) + '%' + (side ? ' · ' + side : '') : '-';
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + escapeHtml(it.name || it.hashname) + '</td>' +
+      '<td>' + sellCell + '</td>' +
+      '<td>' + buyCell + '</td>' +
+      '<td>' + buffSellCell + '</td>' +
+      '<td>' + buffBuyCell + '</td>' +
+      '<td>' + (sellPct > 0 ? sellPct.toFixed(1) + '%' : '-') + '</td>' +
+      '<td>' + (buyBest > 0 ? formatPrice(buyBest) : '-') + '</td>' +
+      '<td>' + spreadCell + '</td>' +
+      '<td>' + (Number(it.amount) || 1) + '</td>';
+    tb.appendChild(tr);
+  }
+}
+
+async function cmpSetSort(sort) {
+  cmpSort = sort;
+  await loadCompare();
 }
 
 function openInventoryModal() { $('inventory-modal').hidden = false; }
@@ -1935,6 +2201,12 @@ $('btn-limits-save').onclick = saveLimits;
 $('btn-so-refresh').onclick = loadSellOrders;
 $('btn-so-plan').onclick = planSellOrders;
 $('btn-so-apply').onclick = applySellOrders;
+$('btn-bo-refresh').onclick = refreshBuyOrders;
+$('btn-bo-plan').onclick = planBuyOrders;
+$('btn-bo-apply').onclick = applyBuyOrders;
+$('btn-cmp-sell').onclick = () => cmpSetSort('sell');
+$('btn-cmp-buy').onclick = () => cmpSetSort('buy');
+$('btn-cmp-refresh').onclick = loadCompare;
 $('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
 $('inventory-modal').addEventListener('click', (e) => {
   if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;

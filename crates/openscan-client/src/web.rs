@@ -2,6 +2,7 @@
 //! Binds to 127.0.0.1 only: account data and cookies stay on the user's machine.
 //! Exposes account CRUD and a login trigger that calls the shared `steam-login` algorithm.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -119,8 +120,24 @@ pub struct SellOrderQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BuyOrderQuery {
+    pub account_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReportQuery {
+    /// 排序口径：`sell` 按卖出最优利润率，`buy` 按买入两侧价差；默认 sell。
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ApplySellOrdersInput {
     pub orders: Vec<bufforder::ApplyOrderInput>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ApplyBuyOrdersInput {
+    pub orders: Vec<bufforder::ApplyBuyOrderInput>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -266,6 +283,7 @@ pub fn router(
         .route("/api/inventory/price-all", post(price_all_inventory))
         .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/strategy", get(list_strategy))
+        .route("/api/report/compare", get(compare_report))
         .route(
             "/api/strategy/config",
             get(get_strategy_config).post(save_strategy_config),
@@ -286,6 +304,19 @@ pub fn router(
         .route(
             "/api/accounts/:id/sell-orders/apply",
             post(apply_sell_orders),
+        )
+        .route("/api/buy-orders", get(list_buy_orders))
+        .route(
+            "/api/accounts/:id/buy-orders/refresh",
+            post(refresh_buy_orders),
+        )
+        .route(
+            "/api/accounts/:id/buy-orders/plan",
+            get(plan_buy_orders),
+        )
+        .route(
+            "/api/accounts/:id/buy-orders/apply",
+            post(apply_buy_orders),
         )
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
@@ -732,6 +763,124 @@ async fn list_strategy(State(st): State<AppState>) -> Response {
     }
 }
 
+/// 跨平台比价报表：基于本机已扫价饰品（跨账号按饰品名聚合），并列买卖双向价差/利润率。
+/// 纯本地计算，不发起任何网络请求；两侧都无价的饰品不列入。
+async fn compare_report(State(st): State<AppState>, Query(q): Query<ReportQuery>) -> Response {
+    let items = match st.store.all_inventory_items() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    let rate = resolve_usd_rate(&st.store);
+
+    // 同名聚合（跨账号）：价格补缺取非零优先，持有数量累加，图标/时间取有值者。
+    let mut agg: HashMap<String, InventoryItem> = HashMap::new();
+    for it in items {
+        let key = if !it.market_name.is_empty() {
+            it.market_name.clone()
+        } else {
+            it.name.clone()
+        };
+        let entry = agg.entry(key).or_insert_with(|| it.clone());
+        if entry.sellprice_fen == 0 {
+            entry.sellprice_fen = it.sellprice_fen;
+        }
+        if entry.buffbuy_fen == 0 {
+            entry.buffbuy_fen = it.buffbuy_fen;
+        }
+        if entry.buff_sell_num == 0 {
+            entry.buff_sell_num = it.buff_sell_num;
+        }
+        if entry.buff_buy_num == 0 {
+            entry.buff_buy_num = it.buff_buy_num;
+        }
+        if entry.steamsell == 0 {
+            entry.steamsell = it.steamsell;
+        }
+        if entry.steambuy == 0 {
+            entry.steambuy = it.steambuy;
+        }
+        if entry.steamsellnum == 0 {
+            entry.steamsellnum = it.steamsellnum;
+        }
+        if entry.steambuynum == 0 {
+            entry.steambuynum = it.steambuynum;
+        }
+        entry.amount += it.amount;
+        if entry.icon_url.is_empty() {
+            entry.icon_url = it.icon_url;
+        }
+        if entry.price_at.is_empty() {
+            entry.price_at = it.price_at;
+        }
+    }
+
+    let sort = q.sort.unwrap_or_else(|| "sell".to_string());
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    for (key, it) in agg {
+        let quote = Quote {
+            hashname: it.name.clone(),
+            steamsell: it.steamsell,
+            steambuy: it.steambuy,
+            steambuynum: it.steambuynum,
+            steamsellnum: it.steamsellnum,
+            buffsell: it.sellprice_fen,
+            buffbuy: it.buffbuy_fen,
+            buff_sell_num: it.buff_sell_num,
+            buff_buy_num: it.buff_buy_num,
+            buyrmb: 0,
+        };
+        let m = strategy::compare_metrics(&quote, rate);
+        if !m.has_sell && !m.has_buy {
+            continue;
+        }
+        rows.push(serde_json::json!({
+            "hashname": key,
+            "name": it.name,
+            "icon_url": it.icon_url,
+            "amount": it.amount,
+            "steamsell": m.steamsell,
+            "steambuy": m.steambuy,
+            "steamsellnum": m.steamsellnum,
+            "steambuynum": m.steambuynum,
+            "buffsell": m.buffsell,
+            "buffbuy": m.buffbuy,
+            "buff_sell_num": m.buff_sell_num,
+            "buff_buy_num": m.buff_buy_num,
+            "sell_buff_pct": m.sell_buff_pct,
+            "sell_steam_pct": m.sell_steam_pct,
+            "sell_best_pct": m.sell_best_pct,
+            "suggested_sell_fen": m.suggested_sell_fen,
+            "buy_buff_fen": m.buy_buff_fen,
+            "buy_steam_rmb_fen": m.buy_steam_rmb_fen,
+            "buy_best_fen": m.buy_best_fen,
+            "buy_spread_pct": m.buy_spread_pct,
+            "buy_high_side": m.buy_high_side,
+            "has_sell": m.has_sell,
+            "has_buy": m.has_buy,
+            "price_at": it.price_at,
+        }));
+    }
+
+    match sort.as_str() {
+        "buy" => rows.sort_by(|a, b| {
+            b["buy_spread_pct"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&a["buy_spread_pct"].as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        _ => rows.sort_by(|a, b| {
+            b["sell_best_pct"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&a["sell_best_pct"].as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+    }
+
+    Json(serde_json::json!({ "ok": true, "sort": sort, "items": rows })).into_response()
+}
+
 /// 读取本地在售单快照（可选按账号过滤）。
 async fn list_sell_orders(
     State(st): State<AppState>,
@@ -802,6 +951,79 @@ async fn refresh_sell_orders(
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("在售单读取失败: {e}")))
             .into_response(),
     }
+}
+
+/// 读取本地求购单快照（可选按账号过滤）。
+async fn list_buy_orders(
+    State(st): State<AppState>,
+    Query(q): Query<BuyOrderQuery>,
+) -> Response {
+    match bufforder::list_buy_orders(&st.store, q.account_id) {
+        Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 求购单跟价计划预览（只读：逐条取公开求购现价并本地判定，不发起上架 / 改价写请求）。
+async fn plan_buy_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    let cfg = read_strategy_config(&st.store);
+    match bufforder::plan_buy_orders(&st.store, id, cfg.default_ceiling_fen).await {
+        Ok(plans) => Json(serde_json::json!({ "ok": true, "items": plans })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("跟价计划生成失败: {e}")))
+            .into_response(),
+    }
+}
+
+/// 拉取指定账号的在挂求购单并落库（只读前置，不发起上架 / 求购写请求）。
+async fn refresh_buy_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+    match bufforder::refresh_buy_orders(&st.store, id).await {
+        Ok(count) => Json(serde_json::json!({
+            "ok": true,
+            "message": format!("已读取 {} 条求购单", count),
+            "count": count,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, format!("求购单读取失败: {e}")))
+            .into_response(),
+    }
+}
+
+/// 一键批量跟价（撤旧挂新）：仅对前端勾选、计划判定为需跟进的条目逐条撤旧挂新，
+/// 逐条回写结果。由用户在本机点按钮触发，后端不自动重跑。
+async fn apply_buy_orders(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ApplyBuyOrdersInput>,
+) -> Response {
+    match st.store.is_enabled(id) {
+        Ok(false) => return (StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response(),
+        Ok(true) => {}
+        Err(e) => return (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
+    }
+    if input.orders.is_empty() {
+        return (StatusCode::BAD_REQUEST, msg(false, "未选择要跟进的求购单")).into_response();
+    }
+    let cfg = read_strategy_config(&st.store);
+    let results = bufforder::apply_buy_orders(&st.store, id, cfg.default_ceiling_fen, &input.orders).await;
+    let ok_count = results.iter().filter(|r| r.ok).count();
+    Json(serde_json::json!({
+        "ok": true,
+        "results": results,
+        "ok_count": ok_count,
+        "total": results.len(),
+    }))
+    .into_response()
 }
 
 /// 读取策略全局配置（全局默认底价 / 上限，本地保存）。
