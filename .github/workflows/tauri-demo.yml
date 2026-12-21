@@ -1,0 +1,54 @@
+# Tauri 外壳 Demo：在 GitHub 托管的 Windows runner 上验证 Tauri 2 构建链。
+#
+# 目的（#60）：确认公开仓库的免费 Actions 额度下，windows-latest runner 能
+# 编译 Tauri 2 应用、加载静态前端并打出 exe / 安装包。仅作技术验证，非正式发版。
+#
+# 触发：推送到 demo/tauri 分支（路径变更）或在 Actions 页手动触发。
+name: tauri-shell-demo
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - demo/tauri
+    paths:
+      - "demo/tauri-shell/**"
+      - ".github/workflows/tauri-demo.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: build-windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Rust stable (MSVC toolchain)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "demo/tauri-shell/src-tauri -> target"
+
+      - name: Build Tauri app (Windows)
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # 项目根目录（内含 src-tauri），不是仓库根。
+          projectPath: demo/tauri-shell
+          # 草稿预发布，不污染正式 Release。
+          tagName: tauri-demo-v__VERSION__
+          releaseName: "Tauri Demo v__VERSION__"
+          releaseBody: "Windows runner 构建验证产物（草稿，非正式发版）。"
+          releaseDraft: true
+          prerelease: true
+          # 裸 exe 与安装包都作为 workflow artifact 留存。
+          uploadPlainBinary: true
+          uploadWorkflowArtifacts: true
+          args: ""
