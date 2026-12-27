@@ -126,12 +126,14 @@ read-only part of F-501 (inventory snapshot) and the local-first deployment shap
 (turned on from the app market; depends on Inventory) works on the Steam side with the same local
 Cookie and proxy rules: read my listings / list an item / cancel / reprice (cancel + re-list) /
 build and apply a batch reprice plan; wallet balance snapshots; a facts-only record of listings
-that disappeared; send and accept trade offers; and approve pending mobile confirmations signed
-with the locally stored SDA. The key difference: **market sales need no mobile confirmation**,
-while **trade offers do**. Pricing rule is `target receive = max(per-item/global floor, BUFF
-reference price x markup)` -- items without a reference price are left alone rather than guessed.
-Not implemented yet: an exact sales ledger (needs the market history page) and listing received
-offers (needs `GetTradeOffers` or page parsing); both are documented with reasons in
+that disappeared; an exact trade ledger (bought / sold, price per item, paged from the new
+`/market/actions?q=QueryMyHistory` endpoint); list received trade offers, send and accept trade
+offers; and approve pending mobile confirmations signed with the locally stored SDA. The key
+difference: **market sales need no mobile confirmation**, while **trade offers do**. Pricing rule
+is `target receive = max(per-item/global floor, BUFF reference price x markup)` -- items without
+a reference price are left alone rather than guessed. Steam throttles the history endpoint (about
+one request per 15s, falling back to the first SSR page when rate-limited), so pulling a long
+history takes a while; details and boundaries are in
 [`docs/09_steam市场与报价.md`](docs/09_steam市场与报价.md).
 
 

@@ -116,6 +116,12 @@ pub struct HistoryQuery {
     pub days: Option<i64>,
 }
 
+/// 本地成交流水查询参数。
+#[derive(Debug, Deserialize)]
+pub struct MarketHistoryQuery {
+    pub limit: Option<i64>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SellOrderQuery {
     pub account_id: Option<i64>,
@@ -303,6 +309,11 @@ pub fn router(
             post(market_wallet_refresh),
         )
         .route("/api/market/accounts/:id/listings/gone", get(market_gone))
+        .route("/api/market/accounts/:id/history", get(market_history))
+        .route(
+            "/api/market/accounts/:id/history/refresh",
+            post(market_history_refresh),
+        )
         .route("/api/market/accounts/:id/list", post(market_list))
         .route("/api/market/accounts/:id/cancel", post(market_cancel))
         .route("/api/market/accounts/:id/reprice", post(market_reprice))
@@ -333,6 +344,10 @@ pub fn router(
         .route(
             "/api/accounts/:id/buy-orders/apply",
             post(apply_buy_orders),
+        )
+        .route(
+            "/api/trade/accounts/:id/offer/incoming",
+            get(trade_incoming),
         )
         .route("/api/trade/accounts/:id/offer/send", post(trade_send_offer))
         .route(
@@ -1049,6 +1064,38 @@ async fn market_wallet_refresh(State(st): State<AppState>, Path(id): Path<i64>) 
     }
     match market::fetch_wallet(&st.store, id).await {
         Ok(w) => Json(serde_json::json!({ "ok": true, "wallet": w })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 本地成交流水（不联网）。`?limit=` 控制条数，默认 200。
+async fn market_history(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<MarketHistoryQuery>,
+) -> Response {
+    let limit = q.limit.unwrap_or(200).clamp(1, 2000);
+    match market::list_history(&st.store, id, limit) {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "items": items })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 从 Steam 拉成交流水并落库（翻页到没有更多，最多 100 页）。
+async fn market_history_refresh(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::refresh_history(&st.store, id).await {
+        Ok(res) => Json(serde_json::json!({ "ok": true, "result": res })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 列出收到的交易报价。
+async fn trade_incoming(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match trade::list_incoming(&st.store, id).await {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "items": items })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }

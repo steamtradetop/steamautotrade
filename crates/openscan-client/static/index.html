@@ -424,6 +424,30 @@
 
       <div class="card">
         <div class="card-head">
+          <h2 data-i18n="h_steam_history"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-st-hist" data-i18n="btn_steam_history"></button>
+          </div>
+        </div>
+        <div id="st-hist-sum" class="note"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_hist_date"></th>
+              <th data-i18n="th_hist_kind"></th>
+              <th data-i18n="th_steam_item"></th>
+              <th data-i18n="th_hist_price"></th>
+            </tr>
+          </thead>
+          <tbody id="st-hist-tbody"></tbody>
+        </table>
+        <div id="st-hist-empty" class="empty" style="display:none" data-i18n="steam_hist_empty"></div>
+        <div id="st-hist-msg" class="msg"></div>
+        <p class="note" data-i18n="steam_hist_note"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
           <h2 data-i18n="h_trade_offer"></h2>
           <div class="toolbar">
             <button class="ghost" id="btn-tr-load" data-i18n="btn_tr_load"></button>
@@ -454,7 +478,21 @@
         <div id="tr-msg" class="msg"></div>
 
         <h3 data-i18n="h_tr_accept"></h3>
-        <div class="row">
+        <div class="toolbar" style="margin-top:6px">
+          <button class="ghost" id="btn-tr-incoming" data-i18n="btn_tr_incoming"></button>
+        </div>
+        <table style="margin-top:10px">
+          <thead>
+            <tr>
+              <th data-i18n="th_tr_offerid"></th>
+              <th data-i18n="th_tr_partner"></th>
+              <th data-i18n="th_action"></th>
+            </tr>
+          </thead>
+          <tbody id="tr-in-tbody"></tbody>
+        </table>
+        <div id="tr-in-empty" class="empty" style="display:none" data-i18n="tr_in_empty"></div>
+        <div class="row" style="margin-top:10px">
           <label><span data-i18n="lbl_tr_offerid"></span>
             <input id="in-tr-offerid" data-ph="ph_tr_offerid" autocomplete="off" />
           </label>
@@ -735,7 +773,18 @@ const I18N = {
     h_tr_accept: 'Accept a received offer', lbl_tr_offerid: 'Trade offer id', ph_tr_offerid: 'number', lbl_tr_partner2: 'Sender SteamID64',
     btn_tr_accept: 'Accept offer', tr_msg_accepted: 'Offer accepted.',
     tr_confirm_accept: 'Accept offer {id} from {partner}? This moves items into your inventory.',
-    tr_note: 'Sending and accepting both move real items and both require mobile confirmation on the Steam Guard device. Listing received offers is not implemented yet — paste the id and the sender SteamID64 from the Steam page.',
+    tr_note: 'Sending and accepting both move real items and both require mobile confirmation on the Steam Guard device. Use "Refresh received offers" to list offers, or paste an id by hand if listing fails.',
+    h_steam_history: 'Steam trades (history)', btn_steam_history: 'Refresh history',
+    th_hist_date: 'Time', th_hist_kind: 'Side', th_hist_price: 'Price',
+    hist_kind_sell: 'Sold', hist_kind_buy: 'Bought',
+    steam_hist_empty: 'No trades stored yet — click Refresh history.',
+    steam_hist_sum: 'Sold {s} item(s) for {sr} · Bought {b} item(s) for {bp}',
+    steam_hist_done: 'Fetched {n} event(s), {a} new. Pages: {p}.',
+    steam_hist_partial: 'Fetched {n} event(s), {a} new — Steam throttled us, only the first page came back. Try again later.',
+    steam_hist_note: 'Sold shows what you received after fees; Bought shows what you paid including fees. Steam throttles this endpoint (about one request per 15s), so a full history pull takes a while.',
+    btn_tr_incoming: 'Refresh received offers', th_tr_offerid: 'Offer id', th_tr_partner: 'Partner SteamID64',
+    tr_in_empty: 'No pending offers (or the account cookie expired).',
+    tr_offer_accept: 'Accept',
     h_sda: 'Mobile confirmations (SDA)', btn_sda_refresh: 'Refresh', btn_sda_accept: 'Approve selected',
     th_sda_type: 'Type', th_sda_sender: 'From', th_sda_time: 'Created',
     sda_type_trade: 'Trade offer', sda_type_listing: 'Market listing', sda_type_unknown: 'Other',
@@ -925,7 +974,7 @@ const I18N = {
     steam_wallet_line: '可用 {b} · 待处理 {p} · {at}', steam_wallet_empty: '还没有快照，点"读取余额"。',
     h_steam_gone: '已从市场消失的挂单', btn_steam_gone: '重新加载', th_steam_gone_at: '消失时间',
     steam_gone_empty: '上一次刷新以来没有挂单消失。',
-    steam_gone_note: '挂单消失可能是已成交、被手动撤单或审核未过——官方挂单接口不区分原因，所以这张表只记事实（物品、最后挂价、时间）。精确成交流水（买家、手续费）需要解析市场历史页，尚未实现。',
+    steam_gone_note: '挂单消失可能是已成交、被手动撤单或审核未过——官方挂单接口不区分原因，所以这张表只记事实（物品、最后挂价、时间）。要确认是否成交，看下面的「Steam 成交流水」。',
     h_trade_offer: '交易报价', btn_tr_load: '加载我的可交易物品',
     lbl_tr_partner: '对方 SteamID64', ph_tr_partner: '17 位数字', lbl_tr_message: '留言（可选）', ph_tr_message: '例如：谢谢',
     th_tr_tradable: '可交易', tr_empty: '没有可交易物品，请先刷新库存。',
@@ -935,7 +984,18 @@ const I18N = {
     h_tr_accept: '接受收到的报价', lbl_tr_offerid: '交易报价号', ph_tr_offerid: '数字', lbl_tr_partner2: '发送方 SteamID64',
     btn_tr_accept: '接受报价', tr_msg_accepted: '报价已接受。',
     tr_confirm_accept: '接受来自 {partner} 的报价 {id}？物品会进入你的库存。',
-    tr_note: '发送与接受都会真实转移物品，都需要在 Steam Guard 手机上确认。列出"收到的报价"尚未实现——请从 Steam 页面复制报价号和发送方 SteamID64 填进来。',
+    tr_note: '发送与接受都会真实转移物品，都需要在 Steam Guard 手机上确认。点「刷新收到的报价」列出待接受报价；列不出来时也可以从 Steam 页面复制报价号手填。',
+    h_steam_history: 'Steam 成交流水', btn_steam_history: '刷新成交流水',
+    th_hist_date: '时间', th_hist_kind: '方向', th_hist_price: '成交价',
+    hist_kind_sell: '卖出', hist_kind_buy: '买入',
+    steam_hist_empty: '本地还没有成交流水，点「刷新成交流水」从 Steam 拉取。',
+    steam_hist_sum: '卖出 {s} 件共 {sr} · 买入 {b} 件共 {bp}',
+    steam_hist_done: '本次拉到 {n} 条，新增 {a} 条，翻了 {p} 页。',
+    steam_hist_partial: '本次拉到 {n} 条，新增 {a} 条——Steam 限流了，只拿到第一页，稍后再刷。',
+    steam_hist_note: '「卖出」是到手价（已扣手续费），「买入」是支付价（含手续费）。Steam 对该接口限流约每 15 秒一次，拉全量历史会比较慢。',
+    btn_tr_incoming: '刷新收到的报价', th_tr_offerid: '报价号', th_tr_partner: '对方 SteamID64',
+    tr_in_empty: '没有待处理的报价（或该账号 Cookie 已失效）。',
+    tr_offer_accept: '接受',
     h_sda: '手机确认（SDA）', btn_sda_refresh: '刷新', btn_sda_accept: '批准选中',
     th_sda_type: '类型', th_sda_sender: '来自', th_sda_time: '创建时间',
     sda_type_trade: '交易报价', sda_type_listing: '市场上架', sda_type_unknown: '其它',
@@ -1124,7 +1184,7 @@ function refreshPageData(page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
     case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); loadBuyOrders(); break;
-    case 'steam': loadSteamWallet(); loadSteamListings(); loadSteamGone(); break;
+    case 'steam': loadSteamWallet(); loadSteamListings(); loadSteamGone(); loadSteamHistory(); loadIncomingOffers(); break;
     case 'compare': loadCompare(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
@@ -1835,6 +1895,68 @@ async function loadSteamGone() {
   } catch (e) { $('st-gone-empty').style.display = 'block'; $('st-gone-empty').textContent = e.message; }
 }
 
+// ---- Steam 成交流水（L3 收侧）----
+let steamHistory = [];
+
+function histKindLabel(k) { return k === 'sell' ? t('hist_kind_sell') : t('hist_kind_buy'); }
+
+function renderSteamHistory() {
+  const body = $('st-hist-tbody');
+  body.innerHTML = '';
+  $('st-hist-empty').style.display = steamHistory.length ? 'none' : 'block';
+  let sN = 0, sSum = 0, bN = 0, bSum = 0;
+  for (const r of steamHistory) {
+    if (r.kind === 'sell') { sN++; sSum += Number(r.price_fen) || 0; }
+    else { bN++; bSum += Number(r.price_fen) || 0; }
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + escapeHtml(r.event_date || '') + '</td>' +
+      '<td>' + escapeHtml(histKindLabel(r.kind)) + '</td>' +
+      '<td>' + escapeHtml(r.market_hash_name || r.classid || '') + '</td>' +
+      '<td>' + formatPrice(r.price_fen) + '</td>';
+    body.appendChild(tr);
+  }
+  $('st-hist-sum').textContent = steamHistory.length
+    ? t('steam_hist_sum', { s: sN, sr: formatPrice(sSum), b: bN, bp: formatPrice(bSum) })
+    : '';
+}
+
+async function loadSteamHistory() {
+  if (!isEnabled('steam')) return;
+  const acc = activeAccount();
+  const body = $('st-hist-tbody');
+  body.innerHTML = '';
+  $('st-hist-sum').textContent = '';
+  if (!acc) {
+    $('st-hist-empty').style.display = 'block';
+    $('st-hist-empty').textContent = t('steam_no_account');
+    return;
+  }
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/history?limit=200');
+    steamHistory = res.items || [];
+    $('st-hist-empty').textContent = t('steam_hist_empty');
+    renderSteamHistory();
+  } catch (e) {
+    steamHistory = [];
+    $('st-hist-empty').style.display = 'block';
+    $('st-hist-empty').textContent = e.message;
+  }
+}
+
+async function refreshSteamHistory() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-hist-msg'), t('steam_no_account'), false); return; }
+  setMsg($('st-hist-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/history/refresh', { method: 'POST' });
+    const r = res.result || {};
+    const key = r.incomplete ? 'steam_hist_partial' : 'steam_hist_done';
+    setMsg($('st-hist-msg'), t(key, { n: r.fetched || 0, a: r.added || 0, p: r.pages || 0 }), true);
+    await loadSteamHistory();
+  } catch (e) { setMsg($('st-hist-msg'), e.message, false); }
+}
+
 // ---- 交易报价（L4）：发送 / 接受 / 手机确认 ----
 let tradeItems = [];
 let sdaItems = [];
@@ -1904,6 +2026,54 @@ async function acceptTradeOffer() {
     });
     setMsg($('tr-accept-msg'), t('tr_msg_accepted'), true);
   } catch (e) { setMsg($('tr-accept-msg'), e.message, false); }
+}
+
+let incomingOffers = [];
+
+function renderIncomingOffers() {
+  const body = $('tr-in-tbody');
+  body.innerHTML = '';
+  $('tr-in-empty').style.display = incomingOffers.length ? 'none' : 'block';
+  for (const o of incomingOffers) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + escapeHtml(o.tradeofferid) + '</td>' +
+      '<td>' + escapeHtml(o.partner_steamid || '-') + '</td>' +
+      '<td><button class="danger tr-in-accept" data-id="' + escapeHtml(o.tradeofferid) +
+        '" data-partner="' + escapeHtml(o.partner_steamid || '') + '">' +
+        escapeHtml(t('tr_offer_accept')) + '</button></td>';
+    body.appendChild(tr);
+  }
+  body.querySelectorAll('.tr-in-accept').forEach(b => {
+    b.onclick = () => {
+      $('in-tr-offerid').value = b.getAttribute('data-id');
+      $('in-tr-partner2').value = b.getAttribute('data-partner');
+      acceptTradeOffer();
+    };
+  });
+}
+
+async function loadIncomingOffers() {
+  if (!isEnabled('steam')) return;
+  const acc = activeAccount();
+  if (!acc) {
+    incomingOffers = [];
+    renderIncomingOffers();
+    $('tr-in-empty').textContent = t('steam_no_account');
+    return;
+  }
+  setMsg($('tr-accept-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/trade/accounts/' + acc.id + '/offer/incoming');
+    incomingOffers = res.items || [];
+    $('tr-in-empty').textContent = t('tr_in_empty');
+    renderIncomingOffers();
+    setMsg($('tr-accept-msg'), '', true);
+  } catch (e) {
+    incomingOffers = [];
+    renderIncomingOffers();
+    setMsg($('tr-accept-msg'), e.message, false);
+  }
 }
 
 function sdaTypeLabel(v) {
@@ -2785,6 +2955,8 @@ $('btn-st-apply').onclick = applySteamReprice;
 $('btn-st-cand').onclick = loadSteamCandidates;
 $('btn-st-wallet').onclick = refreshSteamWallet;
 $('btn-st-gone').onclick = loadSteamGone;
+$('btn-st-hist').onclick = refreshSteamHistory;
+$('btn-tr-incoming').onclick = loadIncomingOffers;
 $('btn-tr-load').onclick = loadTradeItems;
 $('btn-tr-send').onclick = sendTradeOffer;
 $('btn-tr-accept').onclick = acceptTradeOffer;

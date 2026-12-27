@@ -21,7 +21,7 @@ use steam_kit::market::KitMarketClient;
 use steam_kit::trade::offer::kit_sessionid_from_cookie;
 
 use crate::proxy::{self, ResolvedProxy};
-use crate::store::{LocalAccountStore, SteamListing, SteamWallet};
+use crate::store::{LocalAccountStore, SteamListing, SteamMarketEvent, SteamWallet};
 
 const APPID: i64 = 730;
 /// Steam 市场手续费约占买家支付价 15%（Steam 5% + 游戏 10%）。
@@ -202,6 +202,69 @@ pub async fn fetch_wallet(
 /// 本地最近一次钱包快照（不联网）。
 pub fn latest_wallet(store: &LocalAccountStore, account_id: i64) -> Result<Option<SteamWallet>, String> {
     store.latest_wallet(account_id)
+}
+
+/// 一次成交流水刷新结果。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct HistoryRefresh {
+    /// 本次从 Steam 拉到的成交事件数。
+    pub fetched: usize,
+    /// 去重后新写入本地的条数。
+    pub added: usize,
+    /// 是否没能取全（429 惩罚回退 SSR 只拿到前 50 条）。
+    pub incomplete: bool,
+    /// 实际翻了几页（每页 50 条）。
+    pub pages: usize,
+}
+
+/// 拉取 Steam 市场成交流水并落库。
+///
+/// 走 `/market/actions?q=QueryMyHistory` 翻页（新版接口）。第一页就 429 时 kit 会回退
+/// SSR 历史页，只拿得到前 50 条，此时 `incomplete=true`。
+pub async fn refresh_history(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<HistoryRefresh, String> {
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitMarketClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let scan = client
+        .fetch_history(&ctx.cookie)
+        .await
+        .map_err(|e| format!("读取成交流水失败 (代理 {proxy_label}): {e}"))?;
+    let rows: Vec<SteamMarketEvent> = scan
+        .events
+        .iter()
+        .map(|e| SteamMarketEvent {
+            kind: e.kind.clone(),
+            market_hash_name: e.market_hash_name.clone(),
+            listingid: e.listingid.clone(),
+            classid: e.classid.clone(),
+            instanceid: e.instanceid.clone(),
+            appid: e.appid,
+            price_fen: e.price_fen,
+            time_ms: e.time_ms,
+            event_date: String::new(),
+        })
+        .collect();
+    let added = store.insert_market_events(account_id, &ctx.suser, &rows)?;
+    Ok(HistoryRefresh {
+        fetched: scan.events.len(),
+        added,
+        incomplete: scan.incomplete,
+        pages: scan.pages,
+    })
+}
+
+/// 本地成交流水（不联网），按时间倒序。
+pub fn list_history(
+    store: &LocalAccountStore,
+    account_id: i64,
+    limit: i64,
+) -> Result<Vec<SteamMarketEvent>, String> {
+    store.list_market_events(account_id, limit)
 }
 
 /// 已从市场消失的挂单（本地记录，不代表一定成交）。

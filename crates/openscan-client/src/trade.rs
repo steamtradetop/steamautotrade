@@ -9,6 +9,7 @@
 //!   - 确认（SDA）支持逐条与全部，但默认只批准调用方显式给出的 id 列表，
 //!     不给"无参就全批"的默认路径。
 
+use steam_kit::trade::incoming::KitOfferPageClient;
 use steam_kit::trade::offer::{kit_sessionid_from_cookie, KitTradeAsset, KitTradeOfferClient};
 use steam_kit::trade::{KitConfirmation, KitSteamGuardAccount};
 use steam_login::decrypt_sda;
@@ -82,6 +83,63 @@ async fn context(store: &LocalAccountStore, account_id: i64) -> Result<TradeCont
         shared_secret,
         identity_secret,
     })
+}
+
+/// 列报价只需要 cookie 与 steamid，不需要 SDA（SDA 只在批准确认时用）。
+struct OfferContext {
+    cookie: String,
+    steamid: String,
+}
+
+async fn offer_context(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<OfferContext, String> {
+    let account = store.account_view(account_id)?;
+    let cred = store.credential_by_id(account_id)?;
+    let cookie = cred.old_cookie.trim().to_string();
+    if cookie.is_empty() {
+        return Err("该账号未登录 Steam（无 Cookie），请先登录".to_string());
+    }
+    let steamid = if cred.steamid.trim().is_empty() {
+        account.steamid.clone()
+    } else {
+        cred.steamid.trim().to_string()
+    };
+    if steamid.is_empty() {
+        return Err("该账号缺少 steamid，请先完成一次登录".to_string());
+    }
+    Ok(OfferContext { cookie, steamid })
+}
+
+/// 一条收到的报价（列表用）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IncomingOfferView {
+    pub tradeofferid: String,
+    pub partner_steamid: String,
+}
+
+/// 列出收到的交易报价（最多 20 条，Steam 列表页只给第一页）。
+pub async fn list_incoming(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<Vec<IncomingOfferView>, String> {
+    let ctx = offer_context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitOfferPageClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("报价页面客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let list = client
+        .fetch_incoming(&ctx.cookie, &ctx.steamid)
+        .await
+        .map_err(|e| format!("读取收到的报价失败 (代理 {proxy_label}): {e}"))?;
+    Ok(list
+        .into_iter()
+        .map(|o| IncomingOfferView {
+            tradeofferid: o.tradeofferid,
+            partner_steamid: o.partner_steamid,
+        })
+        .collect())
 }
 
 /// 校验对方 steamid64：17 位纯数字。

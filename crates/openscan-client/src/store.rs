@@ -305,6 +305,66 @@ fn read_steam_wallet_row(r: &Row<'_>) -> rusqlite::Result<SteamWallet> {
     })
 }
 
+/// 一条 Steam 市场成交流水（本地）。
+///
+/// 口径：`kind=buy` 的 `price_fen` 是买家支付价；`kind=sell` 是卖家到手价。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SteamMarketEvent {
+    pub kind: String,
+    pub market_hash_name: String,
+    pub listingid: String,
+    pub classid: String,
+    pub instanceid: String,
+    pub appid: i64,
+    pub price_fen: i64,
+    pub time_ms: i64,
+    pub event_date: String,
+}
+
+fn read_market_event_row(r: &Row<'_>) -> rusqlite::Result<SteamMarketEvent> {
+    Ok(SteamMarketEvent {
+        kind: r.get(0)?,
+        market_hash_name: r.get(1)?,
+        listingid: r.get(2)?,
+        classid: r.get(3)?,
+        instanceid: r.get(4)?,
+        appid: r.get(5)?,
+        price_fen: r.get(6)?,
+        time_ms: r.get(7)?,
+        event_date: r.get(8)?,
+    })
+}
+
+/// 成交流水的去重键：同一挂单同一方向只算一次。
+/// 没有 listingid 时退回「classid_instanceid + 毫秒时间」。
+pub(crate) fn market_event_key(
+    kind: &str,
+    listingid: &str,
+    classid: &str,
+    instanceid: &str,
+    time_ms: i64,
+) -> String {
+    if !listingid.is_empty() {
+        format!("{}:{}", kind, listingid)
+    } else {
+        format!("{}:{}_{}_{}", kind, classid, instanceid, time_ms)
+    }
+}
+
+/// 毫秒时间戳 → 中国本地日期（YYYY-MM-DD）；非法值返回空串。
+fn event_date_from_ms(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    match chrono::DateTime::from_timestamp_millis(ms) {
+        Some(dt) => dt
+            .with_timezone(&cn_offset())
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => String::new(),
+    }
+}
+
 fn read_sell_order_row(r: &Row<'_>) -> rusqlite::Result<SellOrderRecord> {
     Ok(SellOrderRecord {
         buff_order_id: r.get(0)?,
@@ -400,6 +460,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/steam_listing.sql"),
             include_str!("../../../sqlfile/openscan/steam_wallet.sql"),
             include_str!("../../../sqlfile/openscan/steam_listing_gone.sql"),
+            include_str!("../../../sqlfile/openscan/steam_market_event.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -2121,6 +2182,84 @@ impl LocalAccountStore {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|e| format!("failed to read gone listing: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 追加成交流水（按 `account_id + event_key` 去重，重复刷新不会重复记）。
+    /// 返回新增条数。
+    pub fn insert_market_events(
+        &self,
+        account_id: i64,
+        suser: &str,
+        rows: &[SteamMarketEvent],
+    ) -> Result<usize, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        let mut n = 0;
+        for e in rows {
+            let key = market_event_key(
+                &e.kind,
+                &e.listingid,
+                &e.classid,
+                &e.instanceid,
+                e.time_ms,
+            );
+            let changed = conn
+                .execute(
+                    "INSERT OR IGNORE INTO steam_market_event
+                        (account_id, suser, kind, event_key, market_hash_name, listingid,
+                         classid, instanceid, appid, price_fen, time_ms, event_date, saved_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        account_id,
+                        suser,
+                        e.kind,
+                        key,
+                        e.market_hash_name,
+                        e.listingid,
+                        e.classid,
+                        e.instanceid,
+                        e.appid,
+                        e.price_fen,
+                        e.time_ms,
+                        event_date_from_ms(e.time_ms),
+                        now
+                    ],
+                )
+                .map_err(|e| format!("failed to insert market event: {}", e))?;
+            n += changed;
+        }
+        Ok(n)
+    }
+
+    /// 本地成交流水，按时间倒序。
+    pub fn list_market_events(
+        &self,
+        account_id: i64,
+        limit: i64,
+    ) -> Result<Vec<SteamMarketEvent>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT kind, market_hash_name, listingid, classid, instanceid,
+                        appid, price_fen, time_ms, event_date
+                 FROM steam_market_event WHERE account_id = ?1
+                 ORDER BY time_ms DESC, idpk DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("failed to prepare market events query: {}", e))?;
+        let rows = stmt
+            .query_map(params![account_id, limit.max(1)], read_market_event_row)
+            .map_err(|e| format!("failed to query market events: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read market event: {}", e))?);
         }
         Ok(out)
     }
