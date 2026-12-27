@@ -122,6 +122,19 @@ This implements docs `03_功能详述.md` F-101/F-102 (login & Cookie, open sour
 read-only part of F-501 (inventory snapshot) and the local-first deployment shape (A) in
 `07_架构设计.md`.
 
+**Steam community market and trade offers (L2-L4, partially).** The **Steam market** module
+(turned on from the app market; depends on Inventory) works on the Steam side with the same local
+Cookie and proxy rules: read my listings / list an item / cancel / reprice (cancel + re-list) /
+build and apply a batch reprice plan; wallet balance snapshots; a facts-only record of listings
+that disappeared; send and accept trade offers; and approve pending mobile confirmations signed
+with the locally stored SDA. The key difference: **market sales need no mobile confirmation**,
+while **trade offers do**. Pricing rule is `target receive = max(per-item/global floor, BUFF
+reference price x markup)` -- items without a reference price are left alone rather than guessed.
+Not implemented yet: an exact sales ledger (needs the market history page) and listing received
+offers (needs `GetTradeOffers` or page parsing); both are documented with reasons in
+[`docs/09_steam市场与报价.md`](docs/09_steam市场与报价.md).
+
+
 ## Docs
 
 See [`docs/README.md`](docs/README.md). Scope disputes are settled by `01_需求概述.md`; system composition is in `02_功能模型.md`; architecture and crate split are in `07_架构设计.md`.
