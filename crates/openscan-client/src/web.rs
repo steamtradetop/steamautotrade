@@ -26,6 +26,7 @@ use crate::dict;
 use crate::inventory;
 use crate::market;
 use crate::scansteam;
+use crate::trade;
 use crate::modules::{self, ModuleChangeOutcome};
 use crate::price;
 use crate::proxy::{self, ProxyMode, ResolvedProxy};
@@ -332,6 +333,19 @@ pub fn router(
         .route(
             "/api/accounts/:id/buy-orders/apply",
             post(apply_buy_orders),
+        )
+        .route("/api/trade/accounts/:id/offer/send", post(trade_send_offer))
+        .route(
+            "/api/trade/accounts/:id/offer/accept",
+            post(trade_accept_offer),
+        )
+        .route(
+            "/api/trade/accounts/:id/confirmations",
+            get(trade_confirmations),
+        )
+        .route(
+            "/api/trade/accounts/:id/confirmations/accept",
+            post(trade_accept_confirmations),
         )
         .route("/api/salt", get(get_salt).post(set_salt))
         .route("/api/proxy", get(get_proxy).post(set_proxy))
@@ -1081,6 +1095,88 @@ async fn market_apply(
             "errors": result.errors,
         }))
         .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+// ===== 交易报价（L4）：发送 / 接受 / 手机确认 =====
+
+#[derive(Debug, Deserialize)]
+pub struct OfferSendInput {
+    /// 对方 steamid64（17 位数字）。
+    pub partner: String,
+    /// 要送出的库存 assetid 列表。
+    pub assetids: Vec<String>,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OfferAcceptInput {
+    pub tradeofferid: String,
+    pub partner: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ConfirmAcceptInput {
+    /// 要批准的确认项 id；空列表会被后端拒绝（不提供"全批"默认路径）。
+    #[serde(default)]
+    pub ids: Vec<String>,
+}
+
+/// 发送交易报价（真实转移物品，前端必须二次确认）。
+async fn trade_send_offer(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<OfferSendInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match trade::send_offer(&st.store, id, &input.partner, &input.assetids, &input.message).await {
+        Ok(tradeofferid) => Json(serde_json::json!({
+            "ok": true,
+            "tradeofferid": tradeofferid,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 接受一条收到的交易报价。
+async fn trade_accept_offer(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<OfferAcceptInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match trade::accept_offer(&st.store, id, &input.tradeofferid, &input.partner).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 待确认动作列表（交易报价 / 市场上架等）。
+async fn trade_confirmations(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match trade::list_confirmations(&st.store, id).await {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "items": items })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 批准指定的确认项。
+async fn trade_accept_confirmations(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<ConfirmAcceptInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match trade::accept_confirmations(&st.store, id, &input.ids).await {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "accepted": n })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }

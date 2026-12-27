@@ -421,6 +421,75 @@
         <div id="st-gone-empty" class="empty" style="display:none" data-i18n="steam_gone_empty"></div>
         <p class="note" data-i18n="steam_gone_note"></p>
       </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_trade_offer"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-tr-load" data-i18n="btn_tr_load"></button>
+          </div>
+        </div>
+        <div class="row">
+          <label><span data-i18n="lbl_tr_partner"></span>
+            <input id="in-tr-partner" data-ph="ph_tr_partner" autocomplete="off" />
+          </label>
+          <label><span data-i18n="lbl_tr_message"></span>
+            <input id="in-tr-message" data-ph="ph_tr_message" autocomplete="off" />
+          </label>
+        </div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="tr-check-all"></th>
+              <th data-i18n="th_steam_item"></th>
+              <th data-i18n="th_tr_tradable"></th>
+            </tr>
+          </thead>
+          <tbody id="tr-tbody"></tbody>
+        </table>
+        <div id="tr-empty" class="empty" style="display:none" data-i18n="tr_empty"></div>
+        <div class="toolbar" style="margin-top:10px">
+          <button class="danger" id="btn-tr-send" data-i18n="btn_tr_send"></button>
+        </div>
+        <div id="tr-msg" class="msg"></div>
+
+        <h3 data-i18n="h_tr_accept"></h3>
+        <div class="row">
+          <label><span data-i18n="lbl_tr_offerid"></span>
+            <input id="in-tr-offerid" data-ph="ph_tr_offerid" autocomplete="off" />
+          </label>
+          <label><span data-i18n="lbl_tr_partner2"></span>
+            <input id="in-tr-partner2" data-ph="ph_tr_partner" autocomplete="off" />
+          </label>
+          <button class="danger" id="btn-tr-accept" data-i18n="btn_tr_accept"></button>
+        </div>
+        <div id="tr-accept-msg" class="msg"></div>
+        <p class="note" data-i18n="tr_note"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_sda"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-sda-refresh" data-i18n="btn_sda_refresh"></button>
+            <button class="danger" id="btn-sda-accept" data-i18n="btn_sda_accept"></button>
+          </div>
+        </div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="sda-check-all"></th>
+              <th data-i18n="th_sda_type"></th>
+              <th data-i18n="th_sda_sender"></th>
+              <th data-i18n="th_sda_time"></th>
+            </tr>
+          </thead>
+          <tbody id="sda-tbody"></tbody>
+        </table>
+        <div id="sda-empty" class="empty" style="display:none" data-i18n="sda_empty"></div>
+        <div id="sda-msg" class="msg"></div>
+        <p class="note" data-i18n="sda_note"></p>
+      </div>
     </section>
 
     <section id="page-compare" class="page" hidden>
@@ -657,6 +726,22 @@ const I18N = {
     h_steam_gone: 'Listings gone from the market', btn_steam_gone: 'Reload', th_steam_gone_at: 'Gone at',
     steam_gone_empty: 'Nothing has disappeared since the last refresh.',
     steam_gone_note: 'A listing disappearing means sold, cancelled, or rejected at review — the official listing API does not say which, so this table records the fact only (item, last price, time). Exact sales records (buyer, fee) need the market history page, which is not implemented yet.',
+    h_trade_offer: 'Trade offers', btn_tr_load: 'Load my tradable items',
+    lbl_tr_partner: 'Partner SteamID64', ph_tr_partner: '17 digits', lbl_tr_message: 'Message (optional)', ph_tr_message: 'e.g. thanks',
+    th_tr_tradable: 'Tradable', tr_empty: 'No tradable items — refresh the inventory first.',
+    btn_tr_send: 'Send offer', tr_msg_sent: 'Offer sent. Trade offer id: {id}',
+    tr_confirm_send: 'Send {n} item(s) to {partner}? Items leave your inventory immediately after they accept.',
+    tr_none_selected: 'Select at least one item.',
+    h_tr_accept: 'Accept a received offer', lbl_tr_offerid: 'Trade offer id', ph_tr_offerid: 'number', lbl_tr_partner2: 'Sender SteamID64',
+    btn_tr_accept: 'Accept offer', tr_msg_accepted: 'Offer accepted.',
+    tr_confirm_accept: 'Accept offer {id} from {partner}? This moves items into your inventory.',
+    tr_note: 'Sending and accepting both move real items and both require mobile confirmation on the Steam Guard device. Listing received offers is not implemented yet — paste the id and the sender SteamID64 from the Steam page.',
+    h_sda: 'Mobile confirmations (SDA)', btn_sda_refresh: 'Refresh', btn_sda_accept: 'Approve selected',
+    th_sda_type: 'Type', th_sda_sender: 'From', th_sda_time: 'Created',
+    sda_type_trade: 'Trade offer', sda_type_listing: 'Market listing', sda_type_unknown: 'Other',
+    sda_empty: 'No pending confirmations.', sda_note: 'Approvals are signed locally with the account SDA and sent through the configured proxy. Only the rows you check are approved — there is no "approve all" shortcut.',
+    sda_msg_ok: 'Approved {n} confirmation(s).', sda_none_selected: 'Select at least one confirmation.',
+    sda_confirm_approve: 'Approve {n} confirmation(s) now?',
     settings_desc: 'Proxy and SDA salt used by the login flow.',
     about_desc: 'About this client and its local-only data promise.',
     dep_prefix: 'Depends on:',
@@ -841,6 +926,22 @@ const I18N = {
     h_steam_gone: '已从市场消失的挂单', btn_steam_gone: '重新加载', th_steam_gone_at: '消失时间',
     steam_gone_empty: '上一次刷新以来没有挂单消失。',
     steam_gone_note: '挂单消失可能是已成交、被手动撤单或审核未过——官方挂单接口不区分原因，所以这张表只记事实（物品、最后挂价、时间）。精确成交流水（买家、手续费）需要解析市场历史页，尚未实现。',
+    h_trade_offer: '交易报价', btn_tr_load: '加载我的可交易物品',
+    lbl_tr_partner: '对方 SteamID64', ph_tr_partner: '17 位数字', lbl_tr_message: '留言（可选）', ph_tr_message: '例如：谢谢',
+    th_tr_tradable: '可交易', tr_empty: '没有可交易物品，请先刷新库存。',
+    btn_tr_send: '发送报价', tr_msg_sent: '报价已发出，交易报价号：{id}',
+    tr_confirm_send: '把这 {n} 件物品发给 {partner}？对方接受后物品即离开你的库存。',
+    tr_none_selected: '请至少选择一件物品。',
+    h_tr_accept: '接受收到的报价', lbl_tr_offerid: '交易报价号', ph_tr_offerid: '数字', lbl_tr_partner2: '发送方 SteamID64',
+    btn_tr_accept: '接受报价', tr_msg_accepted: '报价已接受。',
+    tr_confirm_accept: '接受来自 {partner} 的报价 {id}？物品会进入你的库存。',
+    tr_note: '发送与接受都会真实转移物品，都需要在 Steam Guard 手机上确认。列出"收到的报价"尚未实现——请从 Steam 页面复制报价号和发送方 SteamID64 填进来。',
+    h_sda: '手机确认（SDA）', btn_sda_refresh: '刷新', btn_sda_accept: '批准选中',
+    th_sda_type: '类型', th_sda_sender: '来自', th_sda_time: '创建时间',
+    sda_type_trade: '交易报价', sda_type_listing: '市场上架', sda_type_unknown: '其它',
+    sda_empty: '没有待确认的动作。', sda_note: '批准用本账号 SDA 本地签名、走已配置的代理发出。只批准你勾选的行，不提供"全部批准"的快捷路径。',
+    sda_msg_ok: '已批准 {n} 条确认。', sda_none_selected: '请至少勾选一条确认。',
+    sda_confirm_approve: '现在批准 {n} 条确认？',
     settings_desc: '登录流程用到的代理与 SDA salt 设置。',
     about_desc: '关于本客户端与“数据只存本机”的说明。',
     dep_prefix: '依赖：',
@@ -1734,6 +1835,135 @@ async function loadSteamGone() {
   } catch (e) { $('st-gone-empty').style.display = 'block'; $('st-gone-empty').textContent = e.message; }
 }
 
+// ---- 交易报价（L4）：发送 / 接受 / 手机确认 ----
+let tradeItems = [];
+let sdaItems = [];
+
+function renderTradeItems() {
+  const body = $('tr-tbody');
+  body.innerHTML = '';
+  $('tr-empty').style.display = tradeItems.length ? 'none' : 'block';
+  for (const it of tradeItems) {
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td><input type="checkbox" class="tr-check" data-asset="' + escapeHtml(it.assetid) + '"></td>' +
+      '<td>' + escapeHtml(it.name || it.market_name || it.assetid) + '</td>' +
+      '<td>' + (it.tradable ? t('th_tr_tradable') : '-') + '</td>';
+    body.appendChild(tr);
+  }
+  const boxes = body.querySelectorAll('.tr-check');
+  $('tr-check-all').checked = false;
+  $('tr-check-all').onchange = () => { boxes.forEach(c => c.checked = $('tr-check-all').checked); };
+}
+
+async function loadTradeItems() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('tr-msg'), t('steam_no_account'), false); return; }
+  setMsg($('tr-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/accounts/' + acc.id + '/inventory');
+    tradeItems = (res.items || []).filter(i => i.tradable);
+    renderTradeItems();
+    setMsg($('tr-msg'), '', true);
+  } catch (e) { setMsg($('tr-msg'), e.message, false); }
+}
+
+async function sendTradeOffer() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('tr-msg'), t('steam_no_account'), false); return; }
+  const partner = $('in-tr-partner').value.trim();
+  const assetids = [];
+  document.querySelectorAll('.tr-check:checked').forEach(b => assetids.push(b.getAttribute('data-asset')));
+  if (!assetids.length) { setMsg($('tr-msg'), t('tr_none_selected'), false); return; }
+  if (!confirm(t('tr_confirm_send', { n: assetids.length, partner: partner }))) return;
+  setMsg($('tr-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/trade/accounts/' + acc.id + '/offer/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ partner: partner, assetids: assetids, message: $('in-tr-message').value.trim() })
+    });
+    setMsg($('tr-msg'), t('tr_msg_sent', { id: res.tradeofferid || '?' }), true);
+    document.querySelectorAll('.tr-check:checked').forEach(b => { b.checked = false; });
+  } catch (e) { setMsg($('tr-msg'), e.message, false); }
+}
+
+async function acceptTradeOffer() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('tr-accept-msg'), t('steam_no_account'), false); return; }
+  const offerid = $('in-tr-offerid').value.trim();
+  const partner = $('in-tr-partner2').value.trim();
+  if (!offerid || !partner) { setMsg($('tr-accept-msg'), t('tr_none_selected'), false); return; }
+  if (!confirm(t('tr_confirm_accept', { id: offerid, partner: partner }))) return;
+  setMsg($('tr-accept-msg'), t('steam_loading'), true);
+  try {
+    await api('/api/trade/accounts/' + acc.id + '/offer/accept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tradeofferid: offerid, partner: partner })
+    });
+    setMsg($('tr-accept-msg'), t('tr_msg_accepted'), true);
+  } catch (e) { setMsg($('tr-accept-msg'), e.message, false); }
+}
+
+function sdaTypeLabel(v) {
+  if (v === 'Trade') return t('sda_type_trade');
+  if (v === 'MarketListing') return t('sda_type_listing');
+  return t('sda_type_unknown');
+}
+
+function renderSda() {
+  const body = $('sda-tbody');
+  body.innerHTML = '';
+  $('sda-empty').style.display = sdaItems.length ? 'none' : 'block';
+  for (const c of sdaItems) {
+    const ts = Number(c.creation_time) || 0;
+    const at = ts > 0 ? new Date(ts * 1000).toLocaleString() : '-';
+    const from = c.sender || c.sender_id || '-';
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td><input type="checkbox" class="sda-check" data-id="' + escapeHtml(c.id) + '"></td>' +
+      '<td>' + sdaTypeLabel(c.conf_type) + '</td>' +
+      '<td>' + escapeHtml(String(from)) + '</td>' +
+      '<td>' + escapeHtml(at) + '</td>';
+    body.appendChild(tr);
+  }
+  const boxes = body.querySelectorAll('.sda-check');
+  $('sda-check-all').checked = false;
+  $('sda-check-all').onchange = () => { boxes.forEach(c => c.checked = $('sda-check-all').checked); };
+}
+
+async function loadConfirmations() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('sda-msg'), t('steam_no_account'), false); return; }
+  setMsg($('sda-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/trade/accounts/' + acc.id + '/confirmations');
+    sdaItems = res.items || [];
+    renderSda();
+    setMsg($('sda-msg'), '', true);
+  } catch (e) { setMsg($('sda-msg'), e.message, false); }
+}
+
+async function acceptSelectedConfirmations() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('sda-msg'), t('steam_no_account'), false); return; }
+  const ids = [];
+  document.querySelectorAll('.sda-check:checked').forEach(b => ids.push(b.getAttribute('data-id')));
+  if (!ids.length) { setMsg($('sda-msg'), t('sda_none_selected'), false); return; }
+  if (!confirm(t('sda_confirm_approve', { n: ids.length }))) return;
+  setMsg($('sda-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/trade/accounts/' + acc.id + '/confirmations/accept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ids })
+    });
+    setMsg($('sda-msg'), t('sda_msg_ok', { n: res.accepted }), true);
+    await loadConfirmations();
+  } catch (e) { setMsg($('sda-msg'), e.message, false); }
+}
+
 let cmpSort = 'sell';
 let cmpRows = [];
 
@@ -2555,6 +2785,11 @@ $('btn-st-apply').onclick = applySteamReprice;
 $('btn-st-cand').onclick = loadSteamCandidates;
 $('btn-st-wallet').onclick = refreshSteamWallet;
 $('btn-st-gone').onclick = loadSteamGone;
+$('btn-tr-load').onclick = loadTradeItems;
+$('btn-tr-send').onclick = sendTradeOffer;
+$('btn-tr-accept').onclick = acceptTradeOffer;
+$('btn-sda-refresh').onclick = loadConfirmations;
+$('btn-sda-accept').onclick = acceptSelectedConfirmations;
 $('btn-cmp-sell').onclick = () => cmpSetSort('sell');
 $('btn-cmp-buy').onclick = () => cmpSetSort('buy');
 $('btn-cmp-refresh').onclick = loadCompare;

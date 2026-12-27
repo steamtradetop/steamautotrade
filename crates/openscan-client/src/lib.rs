@@ -18,6 +18,7 @@ pub mod proxy;
 pub mod salt;
 pub mod store;
 pub mod strategy;
+pub mod trade;
 pub mod update;
 pub mod web;
 
