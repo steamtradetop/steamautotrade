@@ -14,6 +14,8 @@ path = "src/main.rs"
 svcbase = { path = "../svcbase" }
 protocol = { path = "../protocol" }
 steam-login = { path = "../steam-login" }
+# 共用基础动作库（MIT）：Steam 登录 / 库存 / 市场 / 报价 / BUFF
+steam-kit = { git = "https://github.com/steamtradetop/steamkit", branch = "main" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time"] }

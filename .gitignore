@@ -1,6 +1,8 @@
 /target
 /dist
 Cargo.lock
+# 本机构建配置（把 steam-kit 指到本地工作副本），不提交
+/.cargo/config.toml
 *.log
 .env*
 *.db
