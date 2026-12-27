@@ -72,16 +72,23 @@ fn build_client(resolved: &ResolvedProxy) -> Result<Client, String> {
         .map_err(|e| format!("orderbook HTTP client build failed: {e}"))
 }
 
-/// `priceoverview` 专用客户端：**不发浏览器 UA**。
+/// `priceoverview` 专用 UA：**不能是浏览器 UA，也不能为空**。
 ///
-/// 实测（2026-12-27）：带 Chrome UA 请求 `priceoverview` 会返回字面量 `null`（Steam 反爬），
-/// 不带 UA 头则正常返回 JSON。同一个代理、同一个 URL，差别只在 UA，所以这里刻意不带。
-fn build_client_no_ua(resolved: &ResolvedProxy) -> Result<Client, String> {
+/// 实测（2026-12-27，同一代理同一 URL，只有 UA 不同）：
+/// - Chrome UA + `Accept: */*` → 200 但正文是字面量 `null`（Steam 反爬）；
+/// - 完全不带 UA 头 → 429 Too Many Requests；
+/// - `steamautotrade/0.1 (+repo)` / `curl/8.x` / `python-requests` → 200 正常 JSON。
+/// 所以这里用带仓库地址的自定义 UA，既是能被接受的类型，也诚实标识自己。
+const PRICEOVERVIEW_UA: &str =
+    "steamautotrade/0.1 (+https://github.com/steamtradetop/steamautotrade)";
+
+fn build_client_priceoverview(resolved: &ResolvedProxy) -> Result<Client, String> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(15))
         .danger_accept_invalid_certs(true)
         .cookie_store(false)
-        .http1_only();
+        .http1_only()
+        .user_agent(PRICEOVERVIEW_UA);
 
     builder = match resolved {
         ResolvedProxy::Direct => builder.no_proxy(),
@@ -220,7 +227,7 @@ pub async fn lookup_cny(
 
     let resolved = proxy::resolve(store).await;
     let proxy_label = proxy::describe(&resolved);
-    let client = build_client_no_ua(&resolved)?;
+    let client = build_client_priceoverview(&resolved)?;
     let url = format!(
         "https://steamcommunity.com/market/priceoverview/?appid={}&currency=23&market_hash_name={}",
         appid,
