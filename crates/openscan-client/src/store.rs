@@ -257,6 +257,34 @@ pub struct SellOrderRecord {
     pub uptime: String,
 }
 
+/// 一条 Steam 社区市场在售挂单（本机快照）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SteamListing {
+    pub listingid: String,
+    pub account_id: i64,
+    pub suser: String,
+    pub assetid: String,
+    pub market_hash_name: String,
+    /// 买家支付价（人民币分）。
+    pub price_fen: i64,
+    /// 卖家到手价（人民币分）。
+    pub receive_fen: i64,
+    pub updated_at: String,
+}
+
+fn read_steam_listing_row(r: &Row<'_>) -> rusqlite::Result<SteamListing> {
+    Ok(SteamListing {
+        listingid: r.get(0)?,
+        account_id: r.get(1)?,
+        suser: r.get(2)?,
+        assetid: r.get(3)?,
+        market_hash_name: r.get(4)?,
+        price_fen: r.get(5)?,
+        receive_fen: r.get(6)?,
+        updated_at: r.get(7)?,
+    })
+}
+
 fn read_sell_order_row(r: &Row<'_>) -> rusqlite::Result<SellOrderRecord> {
     Ok(SellOrderRecord {
         buff_order_id: r.get(0)?,
@@ -349,6 +377,7 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/strategy_price_limit.sql"),
             include_str!("../../../sqlfile/openscan/buff_order_selling.sql"),
             include_str!("../../../sqlfile/openscan/buff_order_buying.sql"),
+            include_str!("../../../sqlfile/openscan/steam_listing.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -1893,6 +1922,78 @@ impl LocalAccountStore {
         let mut out = Vec::new();
         for row in rows {
             out.push(row.map_err(|e| format!("failed to read sell order row: {}", e))?);
+        }
+        Ok(out)
+    }
+
+    /// 用远端快照替换某账号的 Steam 在售挂单（先清后插，快照语义）。
+    pub fn replace_steam_listings(
+        &self,
+        account_id: i64,
+        listings: &[SteamListing],
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        conn.execute(
+            "DELETE FROM steam_listing WHERE account_id = ?1",
+            params![account_id],
+        )
+        .map_err(|e| format!("failed to clear steam listings: {}", e))?;
+        for l in listings {
+            conn.execute(
+                "INSERT INTO steam_listing
+                    (listingid, account_id, suser, assetid, market_hash_name,
+                     price_fen, receive_fen, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    l.listingid, account_id, l.suser, l.assetid, l.market_hash_name,
+                    l.price_fen, l.receive_fen, now
+                ],
+            )
+            .map_err(|e| format!("failed to insert steam listing: {}", e))?;
+        }
+        Ok(())
+    }
+
+    /// 列出 Steam 在售挂单；`account_id` 为 None 时返回全部。
+    pub fn list_steam_listings(
+        &self,
+        account_id: Option<i64>,
+    ) -> Result<Vec<SteamListing>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let sql = "SELECT listingid, account_id, suser, assetid, market_hash_name,
+                          price_fen, receive_fen, updated_at
+                   FROM steam_listing";
+        let mut out = Vec::new();
+        match account_id {
+            Some(id) => {
+                let mut stmt = conn
+                    .prepare(&format!("{sql} WHERE account_id = ?1 ORDER BY price_fen ASC"))
+                    .map_err(|e| format!("failed to prepare steam listings query: {}", e))?;
+                let rows = stmt
+                    .query_map(params![id], read_steam_listing_row)
+                    .map_err(|e| format!("failed to query steam listings: {}", e))?;
+                for row in rows {
+                    out.push(row.map_err(|e| format!("failed to read steam listing: {}", e))?);
+                }
+            }
+            None => {
+                let mut stmt = conn
+                    .prepare(&format!("{sql} ORDER BY account_id, price_fen ASC"))
+                    .map_err(|e| format!("failed to prepare steam listings query: {}", e))?;
+                let rows = stmt
+                    .query_map([], read_steam_listing_row)
+                    .map_err(|e| format!("failed to query steam listings: {}", e))?;
+                for row in rows {
+                    out.push(row.map_err(|e| format!("failed to read steam listing: {}", e))?);
+                }
+            }
         }
         Ok(out)
     }

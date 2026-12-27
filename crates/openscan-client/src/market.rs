@@ -1,0 +1,388 @@
+//! market: Steam 社区市场侧的上架 / 撤单 / 改价（撤旧挂新）与在售单快照。
+//!
+//! 分工：
+//!   - 协议动作（sellitem / removelisting / 在售单扫描）交给 steam-kit 的 `KitMarketClient`；
+//!   - 本模块只负责取本地凭据与代理、把结果映射成快照行、以及「目标到手价」的定价决策。
+//!
+//! 定价口径（与私有仓「绝对底价」口径一致）：
+//!   目标到手价 = max(底价, 参照价 × 系数)
+//!     参照价 = 库存快照里同一市场名的 BUFF 在售最低价（人民币分）；
+//!     系数来自 app_config `steam_markup_pct`，默认 100（等于参照价）；
+//!     底价 = strategy_price_limit 单件覆盖，为 0 时用 app_config `default_floor_fen` 全局底价，
+//!            再为 0 表示不设底线。
+//!   没有参照价的饰品不参与自动改价——宁可不动，也不凭猜测定价。
+//!
+//! 金额铁律：一律人民币分。上架接口入参是「卖家到手价」，在售单读回的是「买家支付价」，
+//! 两者按约 15% 手续费换算（Steam 5% + 游戏 10%）。
+
+use std::collections::HashMap;
+
+use steam_kit::market::KitMarketClient;
+use steam_kit::trade::offer::kit_sessionid_from_cookie;
+
+use crate::proxy::{self, ResolvedProxy};
+use crate::store::{LocalAccountStore, SteamListing};
+
+const APPID: i64 = 730;
+/// Steam 市场手续费约占买家支付价 15%（Steam 5% + 游戏 10%）。
+const FEE_PERCENT: i64 = 15;
+/// 全局底价配置键（与 BUFF 侧策略共用同一个键）。
+const GLOBAL_FLOOR_KEY: &str = "default_floor_fen";
+/// 参照价系数（百分比）配置键；100 = 等于参照价。
+const MARKUP_KEY: &str = "steam_markup_pct";
+/// Steam 市场要求买家支付价不低于 3 分。
+const MIN_BUYER_FEN: i64 = 3;
+
+fn ceil_percent(value: i64, percent: i64) -> i64 {
+    if value <= 0 {
+        return 0;
+    }
+    (value * percent + 99) / 100
+}
+
+/// 买家支付价 → 卖家到手价（估算）。
+pub fn receive_from_buyer(buyer_fen: i64) -> i64 {
+    if buyer_fen <= 0 {
+        return 0;
+    }
+    (buyer_fen - ceil_percent(buyer_fen, FEE_PERCENT)).max(0)
+}
+
+/// 卖家到手价 → 买家支付价（估算）。
+pub fn buyer_from_receive(receive_fen: i64) -> i64 {
+    if receive_fen <= 0 {
+        return 0;
+    }
+    receive_fen + ceil_percent(receive_fen, FEE_PERCENT)
+}
+
+/// 单件改价的决策结果：`action` 为 no_quote / same / change。
+pub fn decide_target(
+    current_receive_fen: i64,
+    quote_fen: i64,
+    floor_fen: i64,
+    markup_pct: i64,
+) -> (i64, &'static str) {
+    if quote_fen <= 0 {
+        return (0, "no_quote");
+    }
+    let markup = if markup_pct <= 0 { 100 } else { markup_pct };
+    let mut target = (quote_fen * markup + 50) / 100;
+    if floor_fen > 0 && target < floor_fen {
+        target = floor_fen;
+    }
+    if target == current_receive_fen {
+        (target, "same")
+    } else {
+        (target, "change")
+    }
+}
+
+/// 一条改价计划（只读计算，不发起写请求）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RepricePlan {
+    pub listingid: String,
+    pub assetid: String,
+    pub market_hash_name: String,
+    /// 当前买家支付价（分）。
+    pub current_price_fen: i64,
+    /// 当前到手价（分）。
+    pub current_receive_fen: i64,
+    /// 目标到手价（分）；0 = 无参照价，不参与。
+    pub target_receive_fen: i64,
+    /// 目标买家支付价（分）。
+    pub target_price_fen: i64,
+    /// change / same / no_quote。
+    pub action: String,
+}
+
+/// 账号上下文：一次写操作要用到的 cookie / steamid / sessionid。
+struct AccountContext {
+    cookie: String,
+    steamid: String,
+    sessionid: String,
+    suser: String,
+}
+
+async fn context(store: &LocalAccountStore, account_id: i64) -> Result<AccountContext, String> {
+    let account = store.account_view(account_id)?;
+    let cred = store.credential_by_id(account_id)?;
+    let cookie = cred.old_cookie.trim().to_string();
+    if cookie.is_empty() {
+        return Err("该账号未登录 Steam（无 Cookie），请先登录".to_string());
+    }
+    let steamid = if cred.steamid.trim().is_empty() {
+        account.steamid.clone()
+    } else {
+        cred.steamid.trim().to_string()
+    };
+    if steamid.is_empty() {
+        return Err("该账号缺少 steamid，请先完成一次登录".to_string());
+    }
+    let sessionid = kit_sessionid_from_cookie(&cookie)
+        .ok_or_else(|| "Cookie 里没有 sessionid，Steam 挂单会被拒绝，请重新登录".to_string())?;
+    Ok(AccountContext {
+        cookie,
+        steamid,
+        sessionid,
+        suser: account.suser.clone(),
+    })
+}
+
+fn proxy_url(resolved: &ResolvedProxy) -> Option<&str> {
+    match resolved {
+        ResolvedProxy::Use(url) => Some(url.as_str()),
+        ResolvedProxy::Direct => None,
+    }
+}
+
+/// 拉取本账号在 Steam 市场的全部在售挂单，整表替换本地快照，返回落库条数。
+pub async fn refresh_my_listings(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<usize, String> {
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitMarketClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let scan = client
+        .fetch_sell_orders(&ctx.cookie)
+        .await
+        .map_err(|e| format!("读取 Steam 在售单失败 (代理 {proxy_label}): {e}"))?;
+    let listings: Vec<SteamListing> = scan
+        .orders
+        .iter()
+        .map(|o| SteamListing {
+            listingid: o.listingid.clone(),
+            account_id,
+            suser: ctx.suser.clone(),
+            assetid: o.assetid.clone(),
+            market_hash_name: o.hashname.clone(),
+            price_fen: o.price_fen,
+            receive_fen: receive_from_buyer(o.price_fen),
+            updated_at: String::new(),
+        })
+        .collect();
+    store.replace_steam_listings(account_id, &listings)?;
+    Ok(listings.len())
+}
+
+/// 读取本地 Steam 在售快照；`account_id` 为 None 时返回全部。
+pub fn list_my_listings(
+    store: &LocalAccountStore,
+    account_id: Option<i64>,
+) -> Result<Vec<SteamListing>, String> {
+    store.list_steam_listings(account_id)
+}
+
+/// 上架一件库存物品。`receive_fen` 为卖家到手价（分），返回 listingid。
+pub async fn list_item(
+    store: &LocalAccountStore,
+    account_id: i64,
+    assetid: &str,
+    receive_fen: i64,
+) -> Result<String, String> {
+    let assetid = assetid.trim();
+    if assetid.is_empty() {
+        return Err("assetid 为空".to_string());
+    }
+    if receive_fen <= 0 {
+        return Err("到手价必须大于 0".to_string());
+    }
+    if buyer_from_receive(receive_fen) < MIN_BUYER_FEN {
+        return Err(format!(
+            "到手价过低：买家需支付至少 {} 分，当前换算后不足",
+            MIN_BUYER_FEN
+        ));
+    }
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitMarketClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    client
+        .sell_item(
+            &ctx.cookie,
+            &ctx.sessionid,
+            &ctx.steamid,
+            APPID,
+            assetid,
+            receive_fen,
+        )
+        .await
+        .map_err(|e| format!("上架失败 (代理 {proxy_label}): {e}"))
+}
+
+/// 撤下一条在售挂单。
+pub async fn cancel(
+    store: &LocalAccountStore,
+    account_id: i64,
+    listingid: &str,
+) -> Result<(), String> {
+    let listingid = listingid.trim();
+    if listingid.is_empty() {
+        return Err("listingid 为空".to_string());
+    }
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitMarketClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    client
+        .cancel_listing(&ctx.cookie, &ctx.sessionid, listingid)
+        .await
+        .map_err(|e| format!("撤单失败 (代理 {proxy_label}): {e}"))
+}
+
+/// 改价：先把原挂单撤下，再按新到手价重新挂上，返回新的 listingid。
+///
+/// 撤单成功后若重新上架失败，物品会回到库存（不会丢），调用方可稍后重试上架。
+pub async fn reprice(
+    store: &LocalAccountStore,
+    account_id: i64,
+    listingid: &str,
+    assetid: &str,
+    receive_fen: i64,
+) -> Result<String, String> {
+    cancel(store, account_id, listingid).await?;
+    match list_item(store, account_id, assetid, receive_fen).await {
+        Ok(new_id) => Ok(new_id),
+        Err(e) => Err(format!(
+            "旧挂单已撤下，但按新价重新上架失败（物品已回到库存，可再次上架）：{e}"
+        )),
+    }
+}
+
+/// 生成改价计划：对每件在售挂单按「参照价 × 系数、底价兜底」算目标价。
+pub fn plan_reprices(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<Vec<RepricePlan>, String> {
+    let listings = store.list_steam_listings(Some(account_id))?;
+    let items = store.all_inventory_items()?;
+    let mut quotes: HashMap<String, i64> = HashMap::new();
+    for it in &items {
+        if it.sellprice_fen > 0 && !it.market_name.is_empty() {
+            quotes.insert(it.market_name.clone(), it.sellprice_fen);
+        }
+    }
+    let markup_pct = store
+        .get_config(MARKUP_KEY)?
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(100);
+    let global_floor = store
+        .get_config(GLOBAL_FLOOR_KEY)?
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let mut out = Vec::new();
+    for l in listings {
+        let quote = quotes.get(&l.market_hash_name).copied().unwrap_or(0);
+        let (item_floor, _) = store.get_price_limit(&l.market_hash_name)?;
+        let floor = if item_floor > 0 { item_floor } else { global_floor };
+        let (target_receive, action) =
+            decide_target(l.receive_fen, quote, floor, markup_pct);
+        out.push(RepricePlan {
+            listingid: l.listingid.clone(),
+            assetid: l.assetid.clone(),
+            market_hash_name: l.market_hash_name.clone(),
+            current_price_fen: l.price_fen,
+            current_receive_fen: l.receive_fen,
+            target_receive_fen: target_receive,
+            target_price_fen: buyer_from_receive(target_receive),
+            action: action.to_string(),
+        });
+    }
+    Ok(out)
+}
+
+/// 改价执行结果。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ApplyRepriceResult {
+    /// 实际发起改价的件数。
+    pub changed: usize,
+    /// 参照价缺失 / 已是最优价而跳过的件数。
+    pub skipped: usize,
+    /// 逐件失败原因。
+    pub errors: Vec<String>,
+}
+
+/// 执行改价计划。`assetids` 为 None 表示全部 `change` 项。
+pub async fn apply_reprices(
+    store: &LocalAccountStore,
+    account_id: i64,
+    assetids: Option<&[String]>,
+) -> Result<ApplyRepriceResult, String> {
+    let plans = plan_reprices(store, account_id)?;
+    let mut result = ApplyRepriceResult::default();
+    for plan in plans {
+        if plan.action != "change" {
+            result.skipped += 1;
+            continue;
+        }
+        if let Some(only) = assetids {
+            if !only.iter().any(|a| a == &plan.assetid) {
+                result.skipped += 1;
+                continue;
+            }
+        }
+        match reprice(
+            store,
+            account_id,
+            &plan.listingid,
+            &plan.assetid,
+            plan.target_receive_fen,
+        )
+        .await
+        {
+            Ok(_) => result.changed += 1,
+            Err(e) => result
+                .errors
+                .push(format!("{} [{}]: {}", plan.market_hash_name, plan.assetid, e)),
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receive_and_buyer_round_trip_stays_close() {
+        // 1000 分买入 → 到手 850；再换回买入 978，误差在手续费取整范围内。
+        let recv = receive_from_buyer(1000);
+        assert_eq!(recv, 850);
+        let buyer = buyer_from_receive(recv);
+        assert!(buyer <= 1000 && buyer >= 970, "buyer={buyer}");
+    }
+
+    #[test]
+    fn zero_and_negative_prices_are_zero() {
+        assert_eq!(receive_from_buyer(0), 0);
+        assert_eq!(buyer_from_receive(0), 0);
+        assert_eq!(receive_from_buyer(-5), 0);
+    }
+
+    #[test]
+    fn decide_target_follows_quote_with_markup() {
+        // 参照 1000，系数 90% → 900
+        assert_eq!(decide_target(1000, 1000, 0, 90), (900, "change"));
+        // 已等于目标 → same
+        assert_eq!(decide_target(900, 1000, 0, 90), (900, "same"));
+    }
+
+    #[test]
+    fn decide_target_respects_floor() {
+        // 系数 80% 得出 800，但底线 950 → 取 950
+        assert_eq!(decide_target(1000, 1000, 950, 80), (950, "change"));
+        // 无参照价 → 不动
+        assert_eq!(decide_target(1000, 0, 950, 100), (0, "no_quote"));
+    }
+
+    #[test]
+    fn decide_target_defaults_markup_to_100() {
+        assert_eq!(decide_target(0, 1234, 0, 0), (1234, "change"));
+    }
+}

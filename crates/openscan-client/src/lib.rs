@@ -10,6 +10,7 @@ pub mod buffscan;
 pub mod center;
 pub mod dict;
 pub mod inventory;
+pub mod market;
 pub mod scansteam;
 pub mod modules;
 pub mod price;

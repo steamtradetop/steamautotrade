@@ -1021,9 +1021,13 @@ mod tests {
     use super::*;
 
     fn test_store() -> LocalAccountStore {
+        // 并行测试必须各自独立的库文件：同一 pid + 同一 line 会让多个测试抢同一个文件
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
-            "bufforder_test_{}_{}.db",
+            "bufforder_test_{}_{}_{}.db",
             std::process::id(),
+            n,
             line!()
         ));
         let _ = std::fs::remove_file(&path);

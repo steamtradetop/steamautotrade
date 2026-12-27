@@ -24,6 +24,7 @@ use crate::buffscan;
 use crate::center::{self, CenterReport};
 use crate::dict;
 use crate::inventory;
+use crate::market;
 use crate::scansteam;
 use crate::modules::{self, ModuleChangeOutcome};
 use crate::price;
@@ -292,6 +293,13 @@ pub fn router(
             "/api/strategy/limits",
             get(list_price_limits).post(save_price_limit),
         )
+        .route("/api/market/listings", get(market_listings))
+        .route("/api/market/accounts/:id/listings/refresh", post(market_refresh))
+        .route("/api/market/accounts/:id/list", post(market_list))
+        .route("/api/market/accounts/:id/cancel", post(market_cancel))
+        .route("/api/market/accounts/:id/reprice", post(market_reprice))
+        .route("/api/market/accounts/:id/reprice/plan", get(market_plan))
+        .route("/api/market/accounts/:id/reprice/apply", post(market_apply))
         .route("/api/sell-orders", get(list_sell_orders))
         .route(
             "/api/accounts/:id/sell-orders/refresh",
@@ -890,6 +898,151 @@ async fn compare_report(State(st): State<AppState>, Query(q): Query<ReportQuery>
 }
 
 /// 读取本地在售单快照（可选按账号过滤）。
+// ===== Steam 社区市场（L2）：在售快照 / 上架 / 撤单 / 改价 =====
+
+#[derive(Debug, Deserialize)]
+pub struct MarketListingsQuery {
+    pub account_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MarketListInput {
+    pub assetid: String,
+    /// 卖家到手价（人民币分）。
+    pub receive_fen: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MarketCancelInput {
+    pub listingid: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MarketRepriceInput {
+    pub listingid: String,
+    pub assetid: String,
+    /// 新的卖家到手价（人民币分）。
+    pub receive_fen: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MarketApplyInput {
+    /// None = 计划里所有判定为需改价的条目。
+    #[serde(default)]
+    pub assetids: Option<Vec<String>>,
+}
+
+/// 账号可用性校验：禁用账号不允许发起市场写操作。
+fn market_guard(st: &AppState, id: i64) -> Option<Response> {
+    match st.store.is_enabled(id) {
+        Ok(true) => None,
+        Ok(false) => Some((StatusCode::FORBIDDEN, msg(false, "account disabled")).into_response()),
+        Err(e) => Some((StatusCode::BAD_REQUEST, msg(false, e)).into_response()),
+    }
+}
+
+/// 本地 Steam 在售挂单快照（只读，不联网）。
+async fn market_listings(
+    State(st): State<AppState>,
+    Query(q): Query<MarketListingsQuery>,
+) -> Response {
+    match market::list_my_listings(&st.store, q.account_id) {
+        Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 拉取本账号在 Steam 市场的在售单并落库（只读前置，不发起上架 / 撤单）。
+async fn market_refresh(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::refresh_my_listings(&st.store, id).await {
+        Ok(count) => Json(serde_json::json!({
+            "ok": true,
+            "count": count,
+            "items": market::list_my_listings(&st.store, Some(id)).unwrap_or_default(),
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 上架一件库存物品。
+async fn market_list(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<MarketListInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::list_item(&st.store, id, &input.assetid, input.receive_fen).await {
+        Ok(listingid) => Json(serde_json::json!({ "ok": true, "listingid": listingid })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 撤下一条在售挂单。
+async fn market_cancel(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<MarketCancelInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::cancel(&st.store, id, &input.listingid).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 改价：撤旧挂新。
+async fn market_reprice(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<MarketRepriceInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::reprice(&st.store, id, &input.listingid, &input.assetid, input.receive_fen).await {
+        Ok(listingid) => Json(serde_json::json!({ "ok": true, "listingid": listingid })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 改价计划预览（只读：按库存快照里的 BUFF 价与底价本地判定）。
+async fn market_plan(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match market::plan_reprices(&st.store, id) {
+        Ok(plans) => Json(serde_json::json!({ "ok": true, "items": plans })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 按计划批量改价（逐条撤旧挂新，逐条回写结果）。
+async fn market_apply(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(input): Json<MarketApplyInput>,
+) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    let assetids = input.assetids.as_deref();
+    match market::apply_reprices(&st.store, id, assetids).await {
+        Ok(result) => Json(serde_json::json!({
+            "ok": true,
+            "changed": result.changed,
+            "skipped": result.skipped,
+            "errors": result.errors,
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
 async fn list_sell_orders(
     State(st): State<AppState>,
     Query(q): Query<SellOrderQuery>,
