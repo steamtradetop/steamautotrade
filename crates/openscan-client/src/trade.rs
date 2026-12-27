@@ -10,7 +10,8 @@
 //!     不给"无参就全批"的默认路径。
 
 use steam_kit::trade::incoming::KitOfferPageClient;
-use steam_kit::trade::offer::{kit_sessionid_from_cookie, KitTradeAsset, KitTradeOfferClient};
+use steam_kit::trade::offer::{KitTradeAsset, KitTradeOfferClient};
+use steam_kit::trade::KitConfirmationType;
 use steam_kit::trade::{KitConfirmation, KitSteamGuardAccount};
 use steam_login::decrypt_sda;
 
@@ -54,8 +55,10 @@ async fn context(store: &LocalAccountStore, account_id: i64) -> Result<TradeCont
     if steamid.is_empty() {
         return Err("该账号缺少 steamid，请先完成一次登录".to_string());
     }
-    let sessionid = kit_sessionid_from_cookie(&cookie)
-        .ok_or_else(|| "Cookie 里没有 sessionid，Steam 会拒绝报价操作，请重新登录".to_string())?;
+    // sessionid 与市场写链共用同一套补齐逻辑：报价/确认缺它同样会被判 Session mismatch。
+    let resolved = proxy::resolve(store).await;
+    let (cookie, sessionid) =
+        crate::session::ensure_session_id(store, account_id, &cookie, &resolved).await?;
     if cred.sda.trim().is_empty() {
         return Err("该账号没有 SDA，无法批准手机确认".to_string());
     }
@@ -210,13 +213,16 @@ pub async fn accept_offer(
         .map_err(|e| format!("接受报价失败 (代理 {proxy_label}): {e}"))
 }
 
-fn guard(ctx: &TradeContext) -> KitSteamGuardAccount {
+fn guard(ctx: &TradeContext, resolved: &ResolvedProxy) -> Result<KitSteamGuardAccount, String> {
+    let proxy_label = proxy::describe(resolved);
     KitSteamGuardAccount::new(
         ctx.suser.clone(),
         ctx.shared_secret.clone(),
         ctx.identity_secret.clone(),
         ctx.steamid.clone(),
     )
+    .with_proxy(proxy_url(resolved))
+    .map_err(|e| format!("SDA 客户端初始化失败 (代理 {proxy_label}): {e}"))
 }
 
 /// 拉取待确认动作（交易报价 / 市场上架等），供 UI 展示后逐条批准。
@@ -225,10 +231,48 @@ pub async fn list_confirmations(
     account_id: i64,
 ) -> Result<Vec<KitConfirmation>, String> {
     let ctx = context(store, account_id).await?;
-    guard(&ctx)
+    let resolved = proxy::resolve(store).await;
+    guard(&ctx, &resolved)?
         .fetch_confirmations(&ctx.cookie)
         .await
         .map_err(|e| format!("拉取待确认失败: {e}"))
+}
+
+/// 批准"市场上架"类待确认项，返回批准条数。
+///
+/// 判定口径（实测）：Steam 有些市场挂单确认并不以 `MarketListing` 报出来，
+/// 而是 `conf_type=Trade` + `sender_id=<listingid>`。所以两种都算市场类：
+///   - `conf_type == MarketListing`；
+///   - 给了 `listingid` 时，`sender_id == listingid`。
+/// 交易报价确认（无对应 listingid）仍必须由用户逐条决定，不在这里顺手批。
+pub async fn accept_market_confirmations(
+    store: &LocalAccountStore,
+    account_id: i64,
+    listingid: Option<&str>,
+) -> Result<usize, String> {
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let g = guard(&ctx, &resolved)?;
+    let all = g
+        .fetch_confirmations(&ctx.cookie)
+        .await
+        .map_err(|e| format!("拉取待确认失败: {e}"))?;
+    let want = listingid.map(|v| v.trim()).filter(|v| !v.is_empty());
+    let picked: Vec<KitConfirmation> = all
+        .into_iter()
+        .filter(|c| {
+            c.conf_type == KitConfirmationType::MarketListing
+                || want.map(|w| c.sender_id.as_deref() == Some(w)).unwrap_or(false)
+        })
+        .collect();
+    if picked.is_empty() {
+        return Ok(0);
+    }
+    let n = picked.len();
+    g.accept_multiple_confirmations(&picked, &ctx.cookie)
+        .await
+        .map_err(|e| format!("批准市场确认失败: {e}"))?;
+    Ok(n)
 }
 
 /// 批准指定的确认项；返回实际批准条数。
@@ -243,7 +287,9 @@ pub async fn accept_confirmations(
         return Err("没有指定要批准的确认项".to_string());
     }
     let ctx = context(store, account_id).await?;
-    let all = guard(&ctx)
+    let resolved = proxy::resolve(store).await;
+    let g = guard(&ctx, &resolved)?;
+    let all = g
         .fetch_confirmations(&ctx.cookie)
         .await
         .map_err(|e| format!("拉取待确认失败: {e}"))?;
@@ -255,8 +301,7 @@ pub async fn accept_confirmations(
         return Err("指定的确认项已不在待确认列表里（可能已被批准或过期）".to_string());
     }
     let n = picked.len();
-    guard(&ctx)
-        .accept_multiple_confirmations(&picked, &ctx.cookie)
+    g.accept_multiple_confirmations(&picked, &ctx.cookie)
         .await
         .map_err(|e| format!("批准失败: {e}"))?;
     Ok(n)

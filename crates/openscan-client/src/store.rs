@@ -708,6 +708,27 @@ impl LocalAccountStore {
         Ok(())
     }
 
+    /// Save / replace the Steam Cookie for an account (local only).
+    ///
+    /// 用在登录之外还要改 cookie 的场景：市场写操作前补齐 `sessionid`（登录流程只产出
+    /// `steamLoginSecure`，而 Steam 市场用 `sessionid` 做 CSRF 校验）。
+    pub fn update_steam_cookie(&self, id: i64, cookie: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let changed = conn
+            .execute(
+                "UPDATE steam_user_trade SET cookie = ?1, updated_at = ?2 WHERE id = ?3",
+                params![cookie, now_str(), id],
+            )
+            .map_err(|e| format!("failed to save Steam cookie: {}", e))?;
+        if changed == 0 {
+            return Err(format!("account id {} not found", id));
+        }
+        Ok(())
+    }
+
     /// Enable / disable an account (state 1=启用, 0=禁用).
     pub fn set_state(&self, id: i64, enabled: bool) -> Result<(), String> {
         let conn = self

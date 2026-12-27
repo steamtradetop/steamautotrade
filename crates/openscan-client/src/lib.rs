@@ -16,6 +16,7 @@ pub mod modules;
 pub mod price;
 pub mod proxy;
 pub mod salt;
+pub mod session;
 pub mod store;
 pub mod strategy;
 pub mod trade;

@@ -1014,7 +1014,12 @@ async fn market_list(
         return r;
     }
     match market::list_item(&st.store, id, &input.assetid, input.receive_fen).await {
-        Ok(listingid) => Json(serde_json::json!({ "ok": true, "listingid": listingid })).into_response(),
+        Ok(outcome) => Json(serde_json::json!({
+            "ok": true,
+            "listingid": outcome.listingid,
+            "note": outcome.note
+        }))
+        .into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
 }

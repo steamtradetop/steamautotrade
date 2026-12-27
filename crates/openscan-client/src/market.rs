@@ -18,14 +18,22 @@
 use std::collections::HashMap;
 
 use steam_kit::market::KitMarketClient;
-use steam_kit::trade::offer::kit_sessionid_from_cookie;
 
 use crate::proxy::{self, ResolvedProxy};
+use crate::session::ensure_session_id;
 use crate::store::{LocalAccountStore, SteamListing, SteamMarketEvent, SteamWallet};
 
 const APPID: i64 = 730;
-/// Steam 市场手续费约占买家支付价 15%（Steam 5% + 游戏 10%）。
-const FEE_PERCENT: i64 = 15;
+/// Steam 市场手续费率（百分比，对"卖家到手价"取上限）。
+///
+/// 实测校准（2026-12-27，同一个号两笔真实成交）：
+///   到手 13 分 → 买家付 16 分（费 3 分）
+///   到手 200 分 → 买家付 205 分（费 5 分）
+/// 即费用 ≈ max(3 分, 2.5%)，而不是坊间常说的 15%（那是"按买家支付价抽 15%"的旧口径，
+/// 与实际不符）。这里只用于列表展示与低价拦截，真实到手以 Steam 返回 / 成交流水为准。
+const FEE_PERMILLE: i64 = 25;
+/// Steam 每件最低手续费（分）。
+const MIN_FEE_FEN: i64 = 3;
 /// 全局底价配置键（与 BUFF 侧策略共用同一个键）。
 const GLOBAL_FLOOR_KEY: &str = "default_floor_fen";
 /// 参照价系数（百分比）配置键；100 = 等于参照价。
@@ -33,11 +41,16 @@ const MARKUP_KEY: &str = "steam_markup_pct";
 /// Steam 市场要求买家支付价不低于 3 分。
 const MIN_BUYER_FEN: i64 = 3;
 
-fn ceil_percent(value: i64, percent: i64) -> i64 {
+fn ceil_per_mille(value: i64, per_mille: i64) -> i64 {
     if value <= 0 {
         return 0;
     }
-    (value * percent + 99) / 100
+    (value * per_mille + 999) / 1000
+}
+
+/// 单件手续费（分）：`max(最低费, 按率取整)`。
+fn fee_of(receive_fen: i64) -> i64 {
+    ceil_per_mille(receive_fen, FEE_PERMILLE).max(MIN_FEE_FEN)
 }
 
 /// 买家支付价 → 卖家到手价（估算）。
@@ -45,7 +58,18 @@ pub fn receive_from_buyer(buyer_fen: i64) -> i64 {
     if buyer_fen <= 0 {
         return 0;
     }
-    (buyer_fen - ceil_percent(buyer_fen, FEE_PERCENT)).max(0)
+    // 反解：从到手价 r 出发，存在 fee(r) 使 r + fee(r) == buyer，二分取最大满足者。
+    let mut lo = 0;
+    let mut hi = buyer_fen;
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if mid + fee_of(mid) <= buyer_fen {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
 }
 
 /// 卖家到手价 → 买家支付价（估算）。
@@ -53,7 +77,7 @@ pub fn buyer_from_receive(receive_fen: i64) -> i64 {
     if receive_fen <= 0 {
         return 0;
     }
-    receive_fen + ceil_percent(receive_fen, FEE_PERCENT)
+    receive_fen + fee_of(receive_fen)
 }
 
 /// 单件改价的决策结果：`action` 为 no_quote / same / change。
@@ -119,8 +143,10 @@ async fn context(store: &LocalAccountStore, account_id: i64) -> Result<AccountCo
     if steamid.is_empty() {
         return Err("该账号缺少 steamid，请先完成一次登录".to_string());
     }
-    let sessionid = kit_sessionid_from_cookie(&cookie)
-        .ok_or_else(|| "Cookie 里没有 sessionid，Steam 挂单会被拒绝，请重新登录".to_string())?;
+    // sessionid：Steam 市场用它做 CSRF 校验（请求体里的 sessionid 必须等于 cookie 里同名值）。
+    // 开源登录流程只产出 steamLoginSecure、没有 sessionid，所以写操作前补齐并回写本地库。
+    let resolved = proxy::resolve(store).await;
+    let (cookie, sessionid) = ensure_session_id(store, account_id, &cookie, &resolved).await?;
     Ok(AccountContext {
         cookie,
         steamid,
@@ -128,6 +154,7 @@ async fn context(store: &LocalAccountStore, account_id: i64) -> Result<AccountCo
         suser: account.suser.clone(),
     })
 }
+
 
 fn proxy_url(resolved: &ResolvedProxy) -> Option<&str> {
     match resolved {
@@ -281,12 +308,21 @@ pub fn list_my_listings(
 }
 
 /// 上架一件库存物品。`receive_fen` 为卖家到手价（分），返回 listingid。
+/// 上架结果：listingid 与服务端给的确认备注分开返回。
+/// 备注不能拼进 listingid —— 前端和撤单/改价都要拿纯 id 用。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ListOutcome {
+    pub listingid: String,
+    /// 自动确认的结果说明（中文，直接给 UI 展示）。
+    pub note: String,
+}
+
 pub async fn list_item(
     store: &LocalAccountStore,
     account_id: i64,
     assetid: &str,
     receive_fen: i64,
-) -> Result<String, String> {
+) -> Result<ListOutcome, String> {
     let assetid = assetid.trim();
     if assetid.is_empty() {
         return Err("assetid 为空".to_string());
@@ -305,7 +341,7 @@ pub async fn list_item(
     let proxy_label = proxy::describe(&resolved);
     let client = KitMarketClient::new(proxy_url(&resolved), None)
         .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
-    client
+    let listingid = client
         .sell_item(
             &ctx.cookie,
             &ctx.sessionid,
@@ -315,7 +351,15 @@ pub async fn list_item(
             receive_fen,
         )
         .await
-        .map_err(|e| format!("上架失败 (代理 {proxy_label}): {e}"))
+        .map_err(|e| format!("上架失败 (代理 {proxy_label}): {e}"))?;
+    // 上架成功后 Steam 要求手机确认（SDA）才真正进市场。这里顺手确认一次：
+    // 不确认的话物品还在库存里、市场也查不到挂单，属于"幽灵挂单"。
+    let note = match crate::trade::accept_market_confirmations(store, account_id, Some(&listingid)).await {
+        Ok(0) => "已提交，暂无待确认项".to_string(),
+        Ok(n) => format!("已自动确认 {n} 条"),
+        Err(e) => format!("提交成功，但自动确认失败：{e}（请到确认页手动批准）"),
+    };
+    Ok(ListOutcome { listingid, note })
 }
 
 /// 撤下一条在售挂单。
@@ -351,7 +395,7 @@ pub async fn reprice(
 ) -> Result<String, String> {
     cancel(store, account_id, listingid).await?;
     match list_item(store, account_id, assetid, receive_fen).await {
-        Ok(new_id) => Ok(new_id),
+        Ok(outcome) => Ok(outcome.listingid),
         Err(e) => Err(format!(
             "旧挂单已撤下，但按新价重新上架失败（物品已回到库存，可再次上架）：{e}"
         )),
@@ -507,12 +551,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn receive_and_buyer_round_trip_stays_close() {
-        // 1000 分买入 → 到手 850；再换回买入 978，误差在手续费取整范围内。
-        let recv = receive_from_buyer(1000);
-        assert_eq!(recv, 850);
-        let buyer = buyer_from_receive(recv);
-        assert!(buyer <= 1000 && buyer >= 970, "buyer={buyer}");
+    fn fee_matches_measured_samples() {
+        // 实测样本（同一账号两笔真实成交）：到手 13 → 买家 16；到手 200 → 买家 205。
+        assert_eq!(buyer_from_receive(13), 16);
+        assert_eq!(buyer_from_receive(200), 205);
+        // 反解回来要贴住原值（单调、不过冲）。
+        assert_eq!(receive_from_buyer(16), 13); // 16 分里最低费 3 分，最大到手 13
+        assert_eq!(receive_from_buyer(205), 200);
+        // 低于最低费的极小价格：买家价 = 到手 + 3。
+        assert_eq!(buyer_from_receive(1), 4);
     }
 
     #[test]

@@ -1838,7 +1838,8 @@ async function listSteamCandidate(assetid) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ assetid: assetid, receive_fen: receive_fen })
     });
-    setMsg($('st-cand-msg'), t('steam_list_ok', { id: res.listingid || '-' }), true);
+    const okMsg = t('steam_list_ok', { id: res.listingid || '-' }) + (res.note ? '（' + res.note + '）' : '');
+    setMsg($('st-cand-msg'), okMsg, true);
     steamCands = steamCands.filter(c => c.assetid !== assetid);
     renderSteamCandidates();
   } catch (e) { setMsg($('st-cand-msg'), e.message, false); }
