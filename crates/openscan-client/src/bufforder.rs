@@ -17,12 +17,12 @@ use crate::proxy::{self, ResolvedProxy};
 use crate::store::{BuyOrderRecord, LocalAccountStore, SellOrderRecord};
 use crate::strategy::{self, BuyAdjustAction, SellAdjustAction};
 
+use steam_kit::buff::KitBuffClient;
+
 const USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const GAME: &str = "csgo";
 const APPID: i64 = 730;
-const PAGE_SIZE: i64 = 500;
-const MAX_PAGES: i64 = 3;
 /// 改价 APP 形态兜底设备标识（取不到该号 Device-Id 时使用，与 pro_steam 兜底一致）。
 const FALLBACK_DEVICE_ID: &str = "55aeef62-a9ad-4e60-9199-39579cf21385";
 
@@ -167,6 +167,8 @@ fn parse_item(item: &Value, store: &LocalAccountStore) -> Option<SellOrderRecord
 
 /// 拉取指定账号的在架在售单并整体替换本地快照，返回落库条数。
 ///
+/// 协议动作（分页拉取、错误码判定）交给 steam-kit 的 `KitBuffClient`；
+/// 本地只做「条目 → 快照行」映射与落库。
 /// 只读前置：本函数只读取自己账号的在售单，不触发任何改价 / 上架 / 求购写操作。
 pub async fn refresh_sell_orders(
     store: &LocalAccountStore,
@@ -180,70 +182,24 @@ pub async fn refresh_sell_orders(
 
     let resolved = proxy::resolve(store).await;
     let proxy_label = proxy::describe(&resolved);
-    let client = build_client(&resolved)?;
+    let proxy_url = match &resolved {
+        ResolvedProxy::Use(url) => Some(url.as_str()),
+        ResolvedProxy::Direct => None,
+    };
+    let client = KitBuffClient::new(proxy_url, None)
+        .map_err(|e| format!("BUFF 客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let scan = client
+        .fetch_sell_orders(&cookiebuff, APPID)
+        .await
+        .map_err(|e| format!("BUFF 在售单读取失败 (代理 {proxy_label}): {e}"))?;
 
     let mut orders: Vec<SellOrderRecord> = Vec::new();
-    let mut total_count: i64 = 0;
-
-    for page_num in 1..=MAX_PAGES {
-        let url = format!(
-            "https://buff.163.com/api/market/sell_order/on_sale?page_num={page_num}&page_size={PAGE_SIZE}&mode=2,5&fold=0&game={GAME}&appid={APPID}"
-        );
-
-        let resp = client
-            .get(&url)
-            .header("Cookie", cookiebuff.as_str())
-            .header("Referer", format!("https://buff.163.com/market/sell_order/on_sale?game={GAME}"))
-            .send()
-            .await
-            .map_err(|e| format!("BUFF 在售单请求失败 (代理 {proxy_label}): {e}"))?;
-
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        let body: Value = serde_json::from_str::<Value>(&text).map_err(|e| {
-            format!(
-                "BUFF 在售单非 JSON 响应 (HTTP {}, 代理 {}): {}; 片段: {}",
-                status,
-                proxy_label,
-                e,
-                truncate(&text, 200)
-            )
-        })?;
-
-        if body.get("code").and_then(|v| v.as_str()) != Some("OK") {
-            let msg = body
-                .get("error")
-                .and_then(|v| v.as_str())
-                .unwrap_or("BUFF API 返回错误")
-                .to_string();
-            return Err(format!("BUFF 返回错误: {msg}"));
+    for item in &scan.items {
+        if let Some(mut record) = parse_item(item, store) {
+            record.account_id = account_id;
+            record.suser = account.suser.clone();
+            orders.push(record);
         }
-
-        let data = body.get("data").ok_or("[无 data 字段]")?;
-        if page_num == 1 {
-            total_count = data.get("total_count").and_then(|v| v.as_i64()).unwrap_or(0);
-        }
-        let items = data
-            .get("items")
-            .and_then(|i| i.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if items.is_empty() {
-            break;
-        }
-
-        for item in &items {
-            if let Some(mut record) = parse_item(item, store) {
-                record.account_id = account_id;
-                record.suser = account.suser.clone();
-                orders.push(record);
-            }
-        }
-
-        if total_count <= page_num * PAGE_SIZE {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
     store.replace_sell_orders(account_id, &account.suser, &orders)?;
@@ -520,10 +476,8 @@ fn parse_buy_item(item: &Value, store: &LocalAccountStore) -> Option<BuyOrderRec
 
 /// 拉取指定账号的在挂求购单并整体替换本地快照，返回落库条数。
 ///
+/// 协议动作交给 steam-kit 的 `KitBuffClient`；本地只做映射与落库。
 /// 只读前置：本函数只读取自己账号的求购单，不触发任何上架 / 求购写操作。
-/// 契约移植自 pro_steam `buffbuyorder`：
-///   `GET /api/market/buy_order/wait_supply?game=csgo&appid=730&page_num=1&page_size=500`
-/// 单页读取（与 pro_steam 一致，不做分页循环）。
 pub async fn refresh_buy_orders(
     store: &LocalAccountStore,
     account_id: i64,
@@ -536,50 +490,19 @@ pub async fn refresh_buy_orders(
 
     let resolved = proxy::resolve(store).await;
     let proxy_label = proxy::describe(&resolved);
-    let client = build_client(&resolved)?;
-
-    let url = format!(
-        "https://buff.163.com/api/market/buy_order/wait_supply?game={GAME}&appid={APPID}&page_num=1&page_size={PAGE_SIZE}"
-    );
-
-    let resp = client
-        .get(&url)
-        .header("Cookie", cookiebuff.as_str())
-        .header("Referer", format!("https://buff.163.com/market/buy_order/wait_supply?game={GAME}"))
-        .send()
+    let proxy_url = match &resolved {
+        ResolvedProxy::Use(url) => Some(url.as_str()),
+        ResolvedProxy::Direct => None,
+    };
+    let client = KitBuffClient::new(proxy_url, None)
+        .map_err(|e| format!("BUFF 客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let scan = client
+        .fetch_buy_orders(&cookiebuff, APPID)
         .await
-        .map_err(|e| format!("BUFF 求购单请求失败 (代理 {proxy_label}): {e}"))?;
-
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    let body: Value = serde_json::from_str::<Value>(&text).map_err(|e| {
-        format!(
-            "BUFF 求购单非 JSON 响应 (HTTP {}, 代理 {}): {}; 片段: {}",
-            status,
-            proxy_label,
-            e,
-            truncate(&text, 200)
-        )
-    })?;
-
-    if body.get("code").and_then(|v| v.as_str()) != Some("OK") {
-        let msg = body
-            .get("error")
-            .and_then(|v| v.as_str())
-            .unwrap_or("BUFF API 返回错误")
-            .to_string();
-        return Err(format!("BUFF 返回错误: {msg}"));
-    }
-
-    let data = body.get("data").ok_or("[无 data 字段]")?;
-    let items = data
-        .get("items")
-        .and_then(|i| i.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .map_err(|e| format!("BUFF 求购单读取失败 (代理 {proxy_label}): {e}"))?;
 
     let mut orders: Vec<BuyOrderRecord> = Vec::new();
-    for item in &items {
+    for item in &scan.items {
         if let Some(mut record) = parse_buy_item(item, store) {
             record.account_id = account_id;
             record.suser = account.suser.clone();
