@@ -20,6 +20,7 @@ pub const MODULE_INVENTORY: &str = "inventory";
 pub const MODULE_PRICING: &str = "pricing";
 pub const MODULE_STRATEGY: &str = "strategy";
 pub const MODULE_COMPARE: &str = "compare";
+pub const MODULE_STEAM: &str = "steam";
 pub const MODULE_SETTINGS: &str = "settings";
 pub const MODULE_ABOUT: &str = "about";
 
@@ -93,6 +94,16 @@ pub const MODULES: &[ModuleDef] = &[
         placeholder: false,
         label_key: "nav_compare",
         desc_key: "compare_desc",
+    },
+    ModuleDef {
+        // Steam 社区市场（L2）：本账号在售挂单的读取 / 上架 / 撤单 / 改价。
+        // 走官方市场接口，不需要手机确认，风险等级低于交易报价。
+        id: MODULE_STEAM,
+        depends_on: &[MODULE_INVENTORY],
+        default_enabled: false,
+        placeholder: false,
+        label_key: "nav_steam",
+        desc_key: "steam_desc",
     },
     ModuleDef {
         id: MODULE_SETTINGS,

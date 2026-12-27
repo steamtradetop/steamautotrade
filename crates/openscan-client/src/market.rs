@@ -345,6 +345,59 @@ pub async fn apply_reprices(
     Ok(result)
 }
 
+/// 可上架候选：库存里可市场交易、且当前不在 STEAM 在售快照中的饰品。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MarketCandidate {
+    pub assetid: String,
+    pub market_hash_name: String,
+    pub item_type: String,
+    pub icon_url: String,
+    /// BUFF 最低在售价（分），0 = 暂无参照价。
+    pub quote_fen: i64,
+    /// 按当前定价口径算出的建议到手价（分），0 = 无法定价。
+    pub suggest_receive_fen: i64,
+    pub suggest_price_fen: i64,
+}
+
+/// 列出该账号可上架的候选（本地计算，不联网）。
+pub fn list_candidates(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<Vec<MarketCandidate>, String> {
+    let items = store.inventory_items(account_id)?;
+    let listings = store.list_steam_listings(Some(account_id))?;
+    let listed: std::collections::HashSet<String> =
+        listings.iter().map(|l| l.assetid.clone()).collect();
+    let markup_pct = store
+        .get_config(MARKUP_KEY)?
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(100);
+    let global_floor = store
+        .get_config(GLOBAL_FLOOR_KEY)?
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+
+    let mut out = Vec::new();
+    for it in items {
+        if !it.marketable || listed.contains(&it.assetid) {
+            continue;
+        }
+        let (item_floor, _) = store.get_price_limit(&it.market_name)?;
+        let floor = if item_floor > 0 { item_floor } else { global_floor };
+        let (suggest_receive, _) = decide_target(0, it.sellprice_fen, floor, markup_pct);
+        out.push(MarketCandidate {
+            assetid: it.assetid.clone(),
+            market_hash_name: it.market_name.clone(),
+            item_type: it.item_type.clone(),
+            icon_url: it.icon_url.clone(),
+            quote_fen: it.sellprice_fen,
+            suggest_receive_fen: suggest_receive,
+            suggest_price_fen: buyer_from_receive(suggest_receive),
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -295,6 +295,7 @@ pub fn router(
         )
         .route("/api/market/listings", get(market_listings))
         .route("/api/market/accounts/:id/listings/refresh", post(market_refresh))
+        .route("/api/market/accounts/:id/candidates", get(market_candidates))
         .route("/api/market/accounts/:id/list", post(market_list))
         .route("/api/market/accounts/:id/cancel", post(market_cancel))
         .route("/api/market/accounts/:id/reprice", post(market_reprice))
@@ -1010,6 +1011,14 @@ async fn market_reprice(
     match market::reprice(&st.store, id, &input.listingid, &input.assetid, input.receive_fen).await {
         Ok(listingid) => Json(serde_json::json!({ "ok": true, "listingid": listingid })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 可上架候选（库存里可市场交易、且未挂在市场的饰品，本地计算）。
+async fn market_candidates(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match market::list_candidates(&st.store, id) {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "items": items })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
 

@@ -117,6 +117,7 @@
       <button class="nav-item" data-page="inventory" data-i18n="nav_inventory" hidden></button>
       <button class="nav-item" data-page="pricing" data-i18n="nav_pricing" hidden></button>
       <button class="nav-item" data-page="strategy" data-i18n="nav_strategy" hidden></button>
+      <button class="nav-item" data-page="steam" data-i18n="nav_steam" hidden></button>
       <button class="nav-item" data-page="compare" data-i18n="nav_compare" hidden></button>
       <button class="nav-item" data-page="settings" data-i18n="nav_settings" hidden></button>
       <button class="nav-item" data-page="about" data-i18n="nav_about" hidden></button>
@@ -336,6 +337,58 @@
       </div>
     </section>
 
+    <section id="page-steam" class="page" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_steam_listings"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-st-refresh" data-i18n="btn_steam_refresh"></button>
+            <button id="btn-st-plan" data-i18n="btn_steam_plan"></button>
+            <button class="danger" id="btn-st-apply" data-i18n="btn_steam_apply"></button>
+          </div>
+        </div>
+        <div id="st-status" class="proxy-status"></div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="st-check-all"></th>
+              <th data-i18n="th_steam_item"></th>
+              <th data-i18n="th_steam_buyer"></th>
+              <th data-i18n="th_steam_receive"></th>
+              <th data-i18n="th_steam_action"></th>
+              <th data-i18n="th_steam_target"></th>
+            </tr>
+          </thead>
+          <tbody id="st-tbody"></tbody>
+        </table>
+        <div id="st-empty" class="empty" style="display:none" data-i18n="steam_empty"></div>
+        <div id="st-msg" class="msg"></div>
+        <p class="note" data-i18n="steam_note"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_steam_list"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-st-cand" data-i18n="btn_steam_candidates"></button>
+          </div>
+        </div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_steam_item"></th>
+              <th data-i18n="th_steam_quote"></th>
+              <th data-i18n="th_steam_suggest"></th>
+              <th data-i18n="th_action"></th>
+            </tr>
+          </thead>
+          <tbody id="st-cand-tbody"></tbody>
+        </table>
+        <div id="st-cand-empty" class="empty" style="display:none" data-i18n="steam_cand_empty"></div>
+        <div id="st-cand-msg" class="msg"></div>
+      </div>
+    </section>
+
     <section id="page-compare" class="page" hidden>
       <div class="card">
         <div class="card-head">
@@ -527,7 +580,7 @@ function stopBuffPoll() { if (buffPollTimer) { clearInterval(buffPollTimer); buf
 
 const I18N = {
   en: {
-    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_strategy: 'Sell advice', nav_compare: 'Compare', nav_settings: 'General settings', nav_about: 'About',
+    nav_market: 'App market', nav_accounts: 'Accounts', nav_inventory: 'Inventory', nav_pricing: 'Pricing', nav_strategy: 'Sell advice', nav_steam: 'Steam market', nav_compare: 'Compare', nav_settings: 'General settings', nav_about: 'About',
     side_foot: 'Local only · 127.0.0.1',
     subtitle: 'Local Steam toolkit · modules are turned on in the app market · login &amp; Cookie stay on this machine · binds to 127.0.0.1 only',
     h_market: 'App market',
@@ -550,6 +603,20 @@ const I18N = {
     cmp_note: 'Compare is computed locally from cached quotes. Steam prices are US cents; BUFF prices are CNY fen. For reference only; the client never places an order.',
     cmp_side_buff: 'BUFF', cmp_side_steam: 'Steam',
     dir_sell_steam: 'Sell Steam', dir_sell_buff: 'Sell BUFF', dir_skip: 'Hold off',
+    steam_desc: 'Read, list, cancel and reprice the Steam community market listings of the bound account. Official market API only; no mobile confirmation needed.',
+    h_steam_listings: 'My Steam listings', btn_steam_refresh: 'Refresh listings', btn_steam_plan: 'Build reprice plan', btn_steam_apply: 'Apply reprices',
+    th_steam_item: 'Item', th_steam_buyer: 'Buyer pays', th_steam_receive: 'You receive', th_steam_target: 'Target (you receive)', th_steam_action: 'Action',
+    steam_action_change: 'Reprice', steam_action_same: 'Already in place', steam_action_no_quote: 'No reference price',
+    steam_empty: 'No listings yet — click Refresh listings.', steam_no_account: 'Bind a Steam account and log in first.',
+    steam_note: 'All prices are CNY fen. Repricing = cancel the old listing and list again at the new price; if the re-list fails the item goes back to your inventory.',
+    h_steam_list: 'List an item', btn_steam_candidates: 'Load listable items',
+    th_steam_quote: 'BUFF reference', th_steam_suggest: 'Suggested (you receive)',
+    btn_steam_list_one: 'List at this price', steam_cand_empty: 'Nothing to list — every marketable item is already listed.',
+    steam_cand_ing: 'Loading listable items...', steam_loading: 'Working...',
+    steam_plan_ok: 'Plan ready: {n} of {t} need repricing.', steam_plan_none: 'Nothing to reprice — no reference price or already at target.',
+    steam_apply_ok: 'Repriced {n}.', steam_apply_partial: 'Repriced {ok} of {t}, {fail} failed.',
+    steam_confirm: 'Reprice {n} listings now? Each is a cancel + re-list.', steam_none_selected: 'Select at least one listing.',
+    steam_list_ok: 'Listed. Listing id: {id}', steam_list_bad_price: 'Enter a price you receive, greater than 0.',
     settings_desc: 'Proxy and SDA salt used by the login flow.',
     about_desc: 'About this client and its local-only data promise.',
     dep_prefix: 'Depends on:',
@@ -691,7 +758,7 @@ const I18N = {
     bo_note: 'Follow-up price tracks the BUFF highest buy offer; it never raises your bid by a fixed step or one cent. Offers above your maximum ceiling are left unchanged. Planning runs only when you click the button.'
   },
   zh: {
-    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_compare: '比价报表', nav_settings: '通用设置', nav_about: '关于我们',
+    nav_market: '应用市场', nav_accounts: '账号管理', nav_inventory: '库存管理', nav_pricing: '行情查价', nav_strategy: '卖出建议', nav_steam: 'Steam 市场', nav_compare: '比价报表', nav_settings: '通用设置', nav_about: '关于我们',
     side_foot: '仅本机 · 127.0.0.1',
     subtitle: '本地 Steam 工具箱 · 模块在应用市场里按需开启 · 登录与 Cookie 只留在本机 · 仅监听 127.0.0.1',
     h_market: '应用市场',
@@ -714,6 +781,20 @@ const I18N = {
     cmp_note: '比价基于本机缓存行情在本地计算。Steam 价为美元美分，BUFF 价为人民币分。仅供参考，客户端不会自动下单。',
     cmp_side_buff: 'BUFF', cmp_side_steam: 'Steam',
     dir_sell_steam: '卖 Steam', dir_sell_buff: '卖 BUFF', dir_skip: '观望',
+    steam_desc: '对本机账号的 Steam 社区市场挂单做读取、上架、撤单、改价。只走官方市场接口，不需要手机确认。',
+    h_steam_listings: '我的 Steam 挂单', btn_steam_refresh: '刷新挂单', btn_steam_plan: '生成改价计划', btn_steam_apply: '执行改价',
+    th_steam_item: '物品', th_steam_buyer: '买家支付', th_steam_receive: '你的到手', th_steam_target: '目标到手', th_steam_action: '动作',
+    steam_action_change: '改价', steam_action_same: '已到位', steam_action_no_quote: '无参照价',
+    steam_empty: '还没有挂单，点"刷新挂单"读取。', steam_no_account: '请先绑定 Steam 账号并登录。',
+    steam_note: '价格单位一律为分。改价 = 撤旧挂新；若新价挂不上，物品会回到库存，可再次上架。',
+    h_steam_list: '上架一件', btn_steam_candidates: '加载可上架物品',
+    th_steam_quote: 'BUFF 参照', th_steam_suggest: '建议到手',
+    btn_steam_list_one: '按此价上架', steam_cand_empty: '没有可上架的物品（可市场交易的都已在架）。',
+    steam_cand_ing: '正在加载可上架物品…', steam_loading: '处理中…',
+    steam_plan_ok: '计划已生成：{t} 条中 {n} 条需改价。', steam_plan_none: '没有需要改价的：无参照价或已到位。',
+    steam_apply_ok: '已改价 {n} 条。', steam_apply_partial: '改价 {ok}/{t} 条，{fail} 条失败。',
+    steam_confirm: '现在改价 {n} 条？每条都是一次撤单 + 重新上架。', steam_none_selected: '请至少勾选一条挂单。',
+    steam_list_ok: '已上架，挂单号：{id}', steam_list_bad_price: '请填写大于 0 的到手价。',
     settings_desc: '登录流程用到的代理与 SDA salt 设置。',
     about_desc: '关于本客户端与“数据只存本机”的说明。',
     dep_prefix: '依赖：',
@@ -896,6 +977,7 @@ function refreshPageData(page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
     case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); loadBuyOrders(); break;
+    case 'steam': loadSteamListings(); break;
     case 'compare': loadCompare(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
@@ -1402,6 +1484,159 @@ async function applyBuyOrders() {
 }
 
 // ---- 跨平台比价报表（本地已扫价饰品，买卖双向；只读不下单）----
+// ---- Steam 社区市场（L2）：挂单读取 / 上架 / 撤单 / 改价 ----
+let steamPlans = [];
+let steamCands = [];
+
+function steamActionLabel(a) {
+  return t('steam_action_' + (a || 'no_quote'));
+}
+
+function renderSteamListings() {
+  const body = $('st-tbody');
+  body.innerHTML = '';
+  $('st-empty').style.display = steamPlans.length ? 'none' : 'block';
+  for (const p of steamPlans) {
+    const canCheck = p.action === 'change';
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td><input type="checkbox" class="st-check" data-listing="' + escapeHtml(p.listingid) + '" data-asset="' + escapeHtml(p.assetid || '') + '" ' + (canCheck ? 'checked' : 'disabled') + '></td>' +
+      '<td>' + escapeHtml(p.market_hash_name || p.assetid || '') + '</td>' +
+      '<td>' + formatPrice(p.current_price_fen) + '</td>' +
+      '<td>' + formatPrice(p.current_receive_fen) + '</td>' +
+      '<td><span class="pill ' + (canCheck ? 'ok' : 'off') + '">' + steamActionLabel(p.action) + '</span></td>' +
+      '<td>' + formatPrice(p.target_receive_fen) + '</td>';
+    body.appendChild(tr);
+  }
+  const boxes = body.querySelectorAll('.st-check');
+  const all = $('st-check-all');
+  all.checked = false;
+  all.onchange = () => { boxes.forEach(c => { if (!c.disabled) c.checked = all.checked; }); };
+}
+
+async function loadSteamListings() {
+  if (!isEnabled('steam')) return;
+  const acc = activeAccount();
+  $('st-tbody').innerHTML = '';
+  $('st-empty').style.display = 'none';
+  setMsg($('st-msg'), '', true);
+  if (!acc) { $('st-empty').style.display = 'block'; $('st-empty').textContent = t('steam_no_account'); return; }
+  try {
+    const res = await api('/api/market/listings?account_id=' + acc.id);
+    // 快照没有 action：先按"待生成计划"展示，点生成计划后才出现改价判定。
+    steamPlans = (res.items || []).map(o => ({
+      ...o,
+      current_price_fen: o.price_fen || 0,
+      current_receive_fen: o.receive_fen || 0,
+      target_receive_fen: 0,
+      action: ''
+    }));
+    renderSteamListings();
+  } catch (e) { setMsg($('st-msg'), e.message, false); }
+}
+
+async function refreshSteamListings() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-msg'), t('steam_no_account'), false); return; }
+  setMsg($('st-msg'), t('steam_loading'), true);
+  try {
+    await api('/api/market/accounts/' + acc.id + '/listings/refresh', { method: 'POST' });
+    await loadSteamListings();
+    setMsg($('st-msg'), t('steam_loading'), true);
+  } catch (e) { setMsg($('st-msg'), e.message, false); }
+}
+
+async function planSteamReprice() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-msg'), t('steam_no_account'), false); return; }
+  setMsg($('st-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/reprice/plan');
+    steamPlans = res.items || [];
+    renderSteamListings();
+    const n = steamPlans.filter(p => p.action === 'change').length;
+    setMsg($('st-msg'), n ? t('steam_plan_ok', { n: n, t: steamPlans.length }) : t('steam_plan_none'), true);
+  } catch (e) { setMsg($('st-msg'), e.message, false); }
+}
+
+async function applySteamReprice() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-msg'), t('steam_no_account'), false); return; }
+  const assetids = [];
+  document.querySelectorAll('.st-check:checked').forEach(b => {
+    const a = b.getAttribute('data-asset');
+    if (a) assetids.push(a);
+  });
+  if (!assetids.length) { setMsg($('st-msg'), t('steam_none_selected'), false); return; }
+  if (!confirm(t('steam_confirm', { n: assetids.length }))) return;
+  setMsg($('st-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/reprice/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assetids })
+    });
+    const fail = (res.errors || []).length;
+    if (fail) {
+      setMsg($('st-msg'), t('steam_apply_partial', { ok: res.changed, t: assetids.length, fail: fail }) + ' ' + (res.errors || []).join(' | '), false);
+    } else {
+      setMsg($('st-msg'), t('steam_apply_ok', { n: res.changed }), true);
+    }
+    try { await refreshSteamListings(); } catch (e) { /* 快照刷新失败不阻断 */ }
+  } catch (e) { setMsg($('st-msg'), e.message, false); }
+}
+
+function renderSteamCandidates() {
+  const body = $('st-cand-tbody');
+  body.innerHTML = '';
+  $('st-cand-empty').style.display = steamCands.length ? 'none' : 'block';
+  for (const c of steamCands) {
+    const suggest = c.suggest_receive_fen > 0 ? (c.suggest_receive_fen / 100).toFixed(2) : '';
+    const tr = document.createElement('tr');
+    tr.innerHTML =
+      '<td>' + escapeHtml(c.market_hash_name || c.assetid) + '</td>' +
+      '<td>' + formatPrice(c.quote_fen) + '</td>' +
+      '<td><input type="number" step="0.01" min="0" class="st-cand-price" data-asset="' + escapeHtml(c.assetid) + '" value="' + suggest + '" style="width:110px"></td>' +
+      '<td><button class="ghost st-cand-list" data-asset="' + escapeHtml(c.assetid) + '">' + t('btn_steam_list_one') + '</button></td>';
+    body.appendChild(tr);
+  }
+  body.querySelectorAll('.st-cand-list').forEach(b => {
+    b.onclick = () => listSteamCandidate(b.getAttribute('data-asset'));
+  });
+}
+
+async function loadSteamCandidates() {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-cand-msg'), t('steam_no_account'), false); return; }
+  setMsg($('st-cand-msg'), t('steam_cand_ing'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/candidates');
+    steamCands = res.items || [];
+    renderSteamCandidates();
+    setMsg($('st-cand-msg'), '', true);
+  } catch (e) { setMsg($('st-cand-msg'), e.message, false); }
+}
+
+async function listSteamCandidate(assetid) {
+  const acc = activeAccount();
+  if (!acc) { setMsg($('st-cand-msg'), t('steam_no_account'), false); return; }
+  const input = document.querySelector('.st-cand-price[data-asset="' + assetid + '"]');
+  const yuan = input ? parseFloat(input.value) : 0;
+  if (!(yuan > 0)) { setMsg($('st-cand-msg'), t('steam_list_bad_price'), false); return; }
+  const receive_fen = Math.round(yuan * 100);
+  setMsg($('st-cand-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/list', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ assetid: assetid, receive_fen: receive_fen })
+    });
+    setMsg($('st-cand-msg'), t('steam_list_ok', { id: res.listingid || '-' }), true);
+    steamCands = steamCands.filter(c => c.assetid !== assetid);
+    renderSteamCandidates();
+  } catch (e) { setMsg($('st-cand-msg'), e.message, false); }
+}
+
 let cmpSort = 'sell';
 let cmpRows = [];
 
@@ -2217,6 +2452,10 @@ $('btn-so-apply').onclick = applySellOrders;
 $('btn-bo-refresh').onclick = refreshBuyOrders;
 $('btn-bo-plan').onclick = planBuyOrders;
 $('btn-bo-apply').onclick = applyBuyOrders;
+$('btn-st-refresh').onclick = refreshSteamListings;
+$('btn-st-plan').onclick = planSteamReprice;
+$('btn-st-apply').onclick = applySteamReprice;
+$('btn-st-cand').onclick = loadSteamCandidates;
 $('btn-cmp-sell').onclick = () => cmpSetSort('sell');
 $('btn-cmp-buy').onclick = () => cmpSetSort('buy');
 $('btn-cmp-refresh').onclick = loadCompare;
