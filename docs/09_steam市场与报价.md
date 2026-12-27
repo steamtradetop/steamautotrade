@@ -39,7 +39,7 @@ Steam 社区市场**成交不需要手机确认**（低风险官方接口）；*
 ## 二、分层：谁做什么
 
 ```
-UI（127.0.0.1，本机）
+UI（本机内嵌窗口：WebView2 / WKWebView；服务只绑 127.0.0.1，不开浏览器）
   └─ openscan-client（本仓）
        ├─ 决策：目标到手价 = max(底价, 参照价 × 系数)
        ├─ 落库：steam_listing / steam_wallet / steam_listing_gone / steam_market_event

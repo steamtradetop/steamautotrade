@@ -44,15 +44,17 @@ scripts/             reproducible-build script
 ## Run the local client (M1: login & Cookie)
 
 The client is a single executable named **`Steamtop.exe`** with an embedded Web UI.
-**Double-click `Steamtop.exe` and it just works** -- it starts a local service on `127.0.0.1`
-and opens your default browser automatically. No command line, no environment variables,
-no configuration files.
+**Double-click `Steamtop.exe` and it just works** -- it starts the local service on `127.0.0.1`
+inside the process and shows the UI in a **native window** (WebView2 on Windows, WKWebView on
+macOS): no browser tab, no address bar, no command line, no environment variables, no
+configuration files. Run `Steamtop.exe --no-window` (or set `STEAMTOP_NO_WINDOW=1`) if you prefer
+the old behaviour of opening your default browser.
 
 Accounts and cookies are stored in `Steamtop.db` next to the executable. Nothing is uploaded:
 the service binds to localhost only, and the UI never echoes back raw cookie values (only lengths
 and update time).
 
-In the browser, the left menu has three entries: **Accounts** (the home page), **General
+In the app window, the left menu has three entries: **Accounts** (the home page), **General
 settings** (software update, network proxy and SDA salt) and **About**. Adding an account opens
 a modal dialog, so the home page stays clean. Click **Login** to run the open-source Steam login
 flow, and the refreshed Cookie is written back to local SQLite.

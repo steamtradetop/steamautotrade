@@ -31,3 +31,9 @@ async-trait = "0.1"
 tower-http = { version = "0.5", features = ["fs"] }
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
+
+# 桌面窗口：用系统自带 WebView（Windows = WebView2，macOS = WKWebView）内嵌 Web UI，
+# 双击 Steamtop.exe 直接出窗口，不再拉起浏览器。Linux 保持无头服务（不引入 webkit 依赖）。
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+wry = "0.58"
+tao = "0.38"

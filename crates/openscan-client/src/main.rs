@@ -1,5 +1,7 @@
 //! Local client entry point (double-click to run).
-//! Starts an embedded Web service bound to 127.0.0.1 and opens the default browser to it.
+//! Starts an embedded Web service bound to 127.0.0.1 inside the process, then shows it in
+//! a native window (system WebView: WebView2 / WKWebView) — no browser tab, no address bar.
+//! `--no-window` (or `STEAMTOP_NO_WINDOW=1`) keeps the old behaviour: open the default browser.
 //! All account data and cookies stay on this machine; no command line or env var is required.
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
@@ -154,9 +156,89 @@ fn open_browser(url: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// 默认走内嵌窗口；`--no-window` / `--browser` / `STEAMTOP_NO_WINDOW=1` 退回浏览器。
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
+    let headless = args.iter().any(|a| a == "--no-window" || a == "--browser")
+        || std::env::var("STEAMTOP_NO_WINDOW")
+            .map(|v| !v.is_empty() && v != "0")
+            .unwrap_or(false);
+
+    if headless {
+        return run_headless(args);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        return run_with_window(args);
+    }
+
+    #[allow(unreachable_code)]
+    run_headless(args)
+}
+
+/// 无窗口模式：占住当前线程跑服务，需要时打开系统浏览器。
+fn run_headless(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(serve(args, None))
+}
+
+/// 窗口模式：服务跑在后台线程，主线程只跑原生窗口事件循环。
+///
+/// 分开的原因：Window/WebView 必须在主线程创建并驱动事件循环（系统要求），
+/// 而 axum 是 async；两件事塞进同一线程会互相阻塞。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn run_with_window(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let rt = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("后台服务运行时启动失败: {e}");
+                let _ = tx.send(String::new());
+                return;
+            }
+        };
+        if let Err(e) = rt.block_on(serve(args, Some(tx))) {
+            eprintln!("后台服务退出: {e}");
+        }
+    });
+
+    let url = match rx.recv_timeout(Duration::from_secs(120)) {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("等待本地服务超时，退回浏览器模式");
+            return run_headless(std::env::args().collect());
+        }
+    };
+    if url.is_empty() {
+        // 已有实例在跑，或端口全部被占用 —— 不需要再开窗口。
+        return Ok(());
+    }
+
+    match window::run(&url) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // 例如系统缺 WebView2 运行时：退回浏览器，别让用户双击后什么都没发生。
+            eprintln!("内嵌窗口启动失败（可能缺少 WebView2 运行时），改用浏览器: {e}");
+            open_browser(&url);
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+    }
+}
+
+/// 服务主体（原 main）：`notify` 有值时不打开浏览器，而是把最终 URL 交给窗口线程。
+async fn serve(
+    args: Vec<String>,
+    notify: Option<std::sync::mpsc::Sender<String>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(pid) = arg_value(&args, "--wait-for-exit").and_then(|v| v.parse::<u32>().ok()) {
         wait_for_pid_exit(pid);
     }
@@ -171,7 +253,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| PathBuf::from("."));
     let _instance_guard = match acquire_instance_lock(&exe_dir) {
         Some(g) => g,
-        None => return Ok(()),
+        None => {
+            if let Some(tx) = &notify {
+                let _ = tx.send(String::new());
+            }
+            return Ok(());
+        }
     };
 
     let store = Arc::new(LocalAccountStore::open(&db)?);
@@ -205,19 +292,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let buff_login = Arc::new(openscan_client::buff_login::BuffLoginManager::new());
     let app = router(store, exe_dir.clone(), buff_login.clone());
-    let (listener, port) = bind_local(preferred_port).await?;
+    let (listener, port) = match bind_local(preferred_port).await {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(tx) = &notify {
+                let _ = tx.send(String::new());
+            }
+            return Err(e.into());
+        }
+    };
 
     let url = format!("http://127.0.0.1:{}/", port);
-    println!("Steamtop listening on {}", url);
-    println!("db: {}", db.display());
-    println!("Safe: service binds to localhost only; cookies stay on this machine.");
-
-    // Open the browser automatically after the listener is ready.
-    open_browser(&url);
+    if let Some(tx) = &notify {
+        // 窗口模式：把地址交给主线程去建窗口，这里不碰 UI 线程。
+        let _ = tx.send(url.clone());
+    } else {
+        println!("Steamtop listening on {}", url);
+        println!("db: {}", db.display());
+        println!("Safe: service binds to localhost only; cookies stay on this machine.");
+        // Open the browser automatically after the listener is ready.
+        open_browser(&url);
+    }
 
     axum::serve(listener, app).await?;
 
     // 退出时关闭仍在运行的登录浏览器实例，避免残留孤儿进程。
     buff_login.shutdown();
     Ok(())
+}
+
+/// 原生窗口：系统 WebView 直接加载本地服务地址。
+///
+/// 窗口关闭即退出进程；服务跑在后台线程，随之结束（数据库是 SQLite，
+/// 连接由进程退出时关闭，未提交事务不会写出半截数据）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+mod window {
+    use tao::dpi::LogicalSize;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoop};
+    use tao::window::WindowBuilder;
+    use wry::WebViewBuilder;
+
+    pub fn run(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let event_loop = EventLoop::new();
+        let window = WindowBuilder::new()
+            .with_title("Steamtop")
+            .with_inner_size(LogicalSize::new(1280.0, 860.0))
+            .with_min_inner_size(LogicalSize::new(960.0, 640.0))
+            .build(&event_loop)?;
+
+        let _webview = WebViewBuilder::new()
+            .with_url(url)
+            .with_devtools(cfg!(debug_assertions))
+            .build(&window)?;
+
+        event_loop.run(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Wait;
+            if let Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } = event
+            {
+                *control_flow = ControlFlow::Exit;
+            }
+        });
+    }
 }
