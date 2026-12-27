@@ -296,6 +296,12 @@ pub fn router(
         .route("/api/market/listings", get(market_listings))
         .route("/api/market/accounts/:id/listings/refresh", post(market_refresh))
         .route("/api/market/accounts/:id/candidates", get(market_candidates))
+        .route("/api/market/accounts/:id/wallet", get(market_wallet))
+        .route(
+            "/api/market/accounts/:id/wallet/refresh",
+            post(market_wallet_refresh),
+        )
+        .route("/api/market/accounts/:id/listings/gone", get(market_gone))
         .route("/api/market/accounts/:id/list", post(market_list))
         .route("/api/market/accounts/:id/cancel", post(market_cancel))
         .route("/api/market/accounts/:id/reprice", post(market_reprice))
@@ -1011,6 +1017,33 @@ async fn market_reprice(
     match market::reprice(&st.store, id, &input.listingid, &input.assetid, input.receive_fen).await {
         Ok(listingid) => Json(serde_json::json!({ "ok": true, "listingid": listingid })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 最近一次 Steam 钱包余额快照（本地，不联网）。
+async fn market_wallet(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match market::latest_wallet(&st.store, id) {
+        Ok(w) => Json(serde_json::json!({ "ok": true, "wallet": w })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// 读取 Steam 钱包余额并落一条快照。
+async fn market_wallet_refresh(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    if let Some(r) = market_guard(&st, id) {
+        return r;
+    }
+    match market::fetch_wallet(&st.store, id).await {
+        Ok(w) => Json(serde_json::json!({ "ok": true, "wallet": w })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
+    }
+}
+
+/// 已从市场消失的挂单（本地记录；不代表一定成交）。
+async fn market_gone(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match market::list_gone(&st.store, id) {
+        Ok(items) => Json(serde_json::json!({ "ok": true, "items": items })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
 }
 

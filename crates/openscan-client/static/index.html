@@ -340,6 +340,18 @@
     <section id="page-steam" class="page" hidden>
       <div class="card">
         <div class="card-head">
+          <h2 data-i18n="h_steam_wallet"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-st-wallet" data-i18n="btn_steam_wallet"></button>
+          </div>
+        </div>
+        <div id="st-wallet" class="proxy-status"></div>
+        <div id="st-wallet-msg" class="msg"></div>
+        <p class="note" data-i18n="steam_wallet_note"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
           <h2 data-i18n="h_steam_listings"></h2>
           <div class="toolbar">
             <button class="ghost" id="btn-st-refresh" data-i18n="btn_steam_refresh"></button>
@@ -386,6 +398,28 @@
         </table>
         <div id="st-cand-empty" class="empty" style="display:none" data-i18n="steam_cand_empty"></div>
         <div id="st-cand-msg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2 data-i18n="h_steam_gone"></h2>
+          <div class="toolbar">
+            <button class="ghost" id="btn-st-gone" data-i18n="btn_steam_gone"></button>
+          </div>
+        </div>
+        <table style="margin-top:12px">
+          <thead>
+            <tr>
+              <th data-i18n="th_steam_item"></th>
+              <th data-i18n="th_steam_buyer"></th>
+              <th data-i18n="th_steam_receive"></th>
+              <th data-i18n="th_steam_gone_at"></th>
+            </tr>
+          </thead>
+          <tbody id="st-gone-tbody"></tbody>
+        </table>
+        <div id="st-gone-empty" class="empty" style="display:none" data-i18n="steam_gone_empty"></div>
+        <p class="note" data-i18n="steam_gone_note"></p>
       </div>
     </section>
 
@@ -617,6 +651,12 @@ const I18N = {
     steam_apply_ok: 'Repriced {n}.', steam_apply_partial: 'Repriced {ok} of {t}, {fail} failed.',
     steam_confirm: 'Reprice {n} listings now? Each is a cancel + re-list.', steam_none_selected: 'Select at least one listing.',
     steam_list_ok: 'Listed. Listing id: {id}', steam_list_bad_price: 'Enter a price you receive, greater than 0.',
+    h_steam_wallet: 'Steam wallet', btn_steam_wallet: 'Read balance',
+    steam_wallet_note: 'Read from the official wallet endpoint; every read is stored locally so you can see whether money arrived.',
+    steam_wallet_line: 'Available {b} · pending {p} · {at}', steam_wallet_empty: 'No snapshot yet — read the balance.',
+    h_steam_gone: 'Listings gone from the market', btn_steam_gone: 'Reload', th_steam_gone_at: 'Gone at',
+    steam_gone_empty: 'Nothing has disappeared since the last refresh.',
+    steam_gone_note: 'A listing disappearing means sold, cancelled, or rejected at review — the official listing API does not say which, so this table records the fact only (item, last price, time). Exact sales records (buyer, fee) need the market history page, which is not implemented yet.',
     settings_desc: 'Proxy and SDA salt used by the login flow.',
     about_desc: 'About this client and its local-only data promise.',
     dep_prefix: 'Depends on:',
@@ -795,6 +835,12 @@ const I18N = {
     steam_apply_ok: '已改价 {n} 条。', steam_apply_partial: '改价 {ok}/{t} 条，{fail} 条失败。',
     steam_confirm: '现在改价 {n} 条？每条都是一次撤单 + 重新上架。', steam_none_selected: '请至少勾选一条挂单。',
     steam_list_ok: '已上架，挂单号：{id}', steam_list_bad_price: '请填写大于 0 的到手价。',
+    h_steam_wallet: 'Steam 钱包', btn_steam_wallet: '读取余额',
+    steam_wallet_note: '从官方钱包接口读取；每次读取都记一条本地快照，方便看钱到没到。',
+    steam_wallet_line: '可用 {b} · 待处理 {p} · {at}', steam_wallet_empty: '还没有快照，点"读取余额"。',
+    h_steam_gone: '已从市场消失的挂单', btn_steam_gone: '重新加载', th_steam_gone_at: '消失时间',
+    steam_gone_empty: '上一次刷新以来没有挂单消失。',
+    steam_gone_note: '挂单消失可能是已成交、被手动撤单或审核未过——官方挂单接口不区分原因，所以这张表只记事实（物品、最后挂价、时间）。精确成交流水（买家、手续费）需要解析市场历史页，尚未实现。',
     settings_desc: '登录流程用到的代理与 SDA salt 设置。',
     about_desc: '关于本客户端与“数据只存本机”的说明。',
     dep_prefix: '依赖：',
@@ -977,7 +1023,7 @@ function refreshPageData(page) {
     case 'accounts': loadAccounts(); break;
     case 'inventory': loadInventoryPage(); break;
     case 'strategy': loadLimits(); loadStrategy(); loadSellOrders(); loadBuyOrders(); break;
-    case 'steam': loadSteamListings(); break;
+    case 'steam': loadSteamWallet(); loadSteamListings(); loadSteamGone(); break;
     case 'compare': loadCompare(); break;
     case 'settings': loadSalt(); loadProxy(); loadDict(); loadPrice(); break;
     case 'about': checkUpdate(); break;
@@ -1635,6 +1681,57 @@ async function listSteamCandidate(assetid) {
     steamCands = steamCands.filter(c => c.assetid !== assetid);
     renderSteamCandidates();
   } catch (e) { setMsg($('st-cand-msg'), e.message, false); }
+}
+
+async function loadSteamWallet() {
+  if (!isEnabled('steam')) return;
+  const acc = activeAccount();
+  if (!acc) { $('st-wallet').textContent = t('steam_no_account'); return; }
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/wallet');
+    renderSteamWallet(res.wallet);
+  } catch (e) { setMsg($('st-wallet-msg'), e.message, false); }
+}
+
+function renderSteamWallet(w) {
+  if (!w || !w.uptime) { $('st-wallet').textContent = t('steam_wallet_empty'); return; }
+  $('st-wallet').textContent = t('steam_wallet_line', {
+    b: formatPrice(w.balance_fen), p: formatPrice(w.pending_fen), at: w.uptime
+  });
+}
+
+async function refreshSteamWallet() {
+  const acc = activeAccount();
+  if (!acc) { $('st-wallet').textContent = t('steam_no_account'); return; }
+  setMsg($('st-wallet-msg'), t('steam_loading'), true);
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/wallet/refresh', { method: 'POST' });
+    renderSteamWallet(res.wallet);
+    setMsg($('st-wallet-msg'), '', true);
+  } catch (e) { setMsg($('st-wallet-msg'), e.message, false); }
+}
+
+async function loadSteamGone() {
+  if (!isEnabled('steam')) return;
+  const acc = activeAccount();
+  const body = $('st-gone-tbody');
+  body.innerHTML = '';
+  if (!acc) { $('st-gone-empty').style.display = 'block'; $('st-gone-empty').textContent = t('steam_no_account'); return; }
+  try {
+    const res = await api('/api/market/accounts/' + acc.id + '/listings/gone');
+    const rows = res.items || [];
+    $('st-gone-empty').style.display = rows.length ? 'none' : 'block';
+    $('st-gone-empty').textContent = t('steam_gone_empty');
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      tr.innerHTML =
+        '<td>' + escapeHtml(r.market_hash_name || r.assetid || '') + '</td>' +
+        '<td>' + formatPrice(r.price_fen) + '</td>' +
+        '<td>' + formatPrice(r.receive_fen) + '</td>' +
+        '<td>' + escapeHtml(r.updated_at || '') + '</td>';
+      body.appendChild(tr);
+    }
+  } catch (e) { $('st-gone-empty').style.display = 'block'; $('st-gone-empty').textContent = e.message; }
 }
 
 let cmpSort = 'sell';
@@ -2456,6 +2553,8 @@ $('btn-st-refresh').onclick = refreshSteamListings;
 $('btn-st-plan').onclick = planSteamReprice;
 $('btn-st-apply').onclick = applySteamReprice;
 $('btn-st-cand').onclick = loadSteamCandidates;
+$('btn-st-wallet').onclick = refreshSteamWallet;
+$('btn-st-gone').onclick = loadSteamGone;
 $('btn-cmp-sell').onclick = () => cmpSetSort('sell');
 $('btn-cmp-buy').onclick = () => cmpSetSort('buy');
 $('btn-cmp-refresh').onclick = loadCompare;

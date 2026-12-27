@@ -21,7 +21,7 @@ use steam_kit::market::KitMarketClient;
 use steam_kit::trade::offer::kit_sessionid_from_cookie;
 
 use crate::proxy::{self, ResolvedProxy};
-use crate::store::{LocalAccountStore, SteamListing};
+use crate::store::{LocalAccountStore, SteamListing, SteamWallet};
 
 const APPID: i64 = 730;
 /// Steam 市场手续费约占买家支付价 15%（Steam 5% + 游戏 10%）。
@@ -137,11 +137,15 @@ fn proxy_url(resolved: &ResolvedProxy) -> Option<&str> {
 }
 
 /// 拉取本账号在 Steam 市场的全部在售挂单，整表替换本地快照，返回落库条数。
+///
+/// 替换前先和旧快照做差分：旧有新无的挂单记进 `steam_listing_gone`——
+/// 已成交 / 被撤单 / 审核未过在官方接口里无法区分，这里只记事实、不猜原因。
 pub async fn refresh_my_listings(
     store: &LocalAccountStore,
     account_id: i64,
 ) -> Result<usize, String> {
     let ctx = context(store, account_id).await?;
+    let old = store.list_steam_listings(Some(account_id)).unwrap_or_default();
     let resolved = proxy::resolve(store).await;
     let proxy_label = proxy::describe(&resolved);
     let client = KitMarketClient::new(proxy_url(&resolved), None)
@@ -164,8 +168,45 @@ pub async fn refresh_my_listings(
             updated_at: String::new(),
         })
         .collect();
+    let live: std::collections::HashSet<&str> =
+        listings.iter().map(|l| l.listingid.as_str()).collect();
+    let gone: Vec<SteamListing> = old
+        .into_iter()
+        .filter(|o| !live.contains(o.listingid.as_str()))
+        .collect();
     store.replace_steam_listings(account_id, &listings)?;
+    if !gone.is_empty() {
+        store.mark_listings_gone(account_id, &ctx.suser, &gone)?;
+    }
     Ok(listings.len())
+}
+
+/// 读取 Steam 钱包余额并落一条快照（余额、待处理）。
+pub async fn fetch_wallet(
+    store: &LocalAccountStore,
+    account_id: i64,
+) -> Result<SteamWallet, String> {
+    let ctx = context(store, account_id).await?;
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = KitMarketClient::new(proxy_url(&resolved), None)
+        .map_err(|e| format!("Steam 市场客户端初始化失败 (代理 {proxy_label}): {e}"))?;
+    let info = client
+        .fetch_wallet(&ctx.cookie)
+        .await
+        .map_err(|e| format!("读取钱包失败 (代理 {proxy_label}): {e}"))?;
+    store.save_wallet(account_id, &ctx.suser, info.balance_fen, info.delayed_fen)?;
+    Ok(store.latest_wallet(account_id)?.unwrap_or_default())
+}
+
+/// 本地最近一次钱包快照（不联网）。
+pub fn latest_wallet(store: &LocalAccountStore, account_id: i64) -> Result<Option<SteamWallet>, String> {
+    store.latest_wallet(account_id)
+}
+
+/// 已从市场消失的挂单（本地记录，不代表一定成交）。
+pub fn list_gone(store: &LocalAccountStore, account_id: i64) -> Result<Vec<SteamListing>, String> {
+    store.list_gone_listings(account_id)
 }
 
 /// 读取本地 Steam 在售快照；`account_id` 为 None 时返回全部。

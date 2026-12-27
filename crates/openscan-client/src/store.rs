@@ -285,6 +285,26 @@ fn read_steam_listing_row(r: &Row<'_>) -> rusqlite::Result<SteamListing> {
     })
 }
 
+/// 一次 Steam 钱包余额快照（本地追加，用于看钱到没到）。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct SteamWallet {
+    pub account_id: i64,
+    pub suser: String,
+    pub balance_fen: i64,
+    pub pending_fen: i64,
+    pub uptime: String,
+}
+
+fn read_steam_wallet_row(r: &Row<'_>) -> rusqlite::Result<SteamWallet> {
+    Ok(SteamWallet {
+        account_id: r.get(0)?,
+        suser: r.get(1)?,
+        balance_fen: r.get(2)?,
+        pending_fen: r.get(3)?,
+        uptime: r.get(4)?,
+    })
+}
+
 fn read_sell_order_row(r: &Row<'_>) -> rusqlite::Result<SellOrderRecord> {
     Ok(SellOrderRecord {
         buff_order_id: r.get(0)?,
@@ -378,6 +398,8 @@ impl LocalAccountStore {
             include_str!("../../../sqlfile/openscan/buff_order_selling.sql"),
             include_str!("../../../sqlfile/openscan/buff_order_buying.sql"),
             include_str!("../../../sqlfile/openscan/steam_listing.sql"),
+            include_str!("../../../sqlfile/openscan/steam_wallet.sql"),
+            include_str!("../../../sqlfile/openscan/steam_listing_gone.sql"),
         ];
         for ddl in schema_files {
             conn.execute_batch(ddl)
@@ -1994,6 +2016,111 @@ impl LocalAccountStore {
                     out.push(row.map_err(|e| format!("failed to read steam listing: {}", e))?);
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// 追加一条 Steam 钱包余额快照。
+    pub fn save_wallet(
+        &self,
+        account_id: i64,
+        suser: &str,
+        balance_fen: i64,
+        pending_fen: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        conn.execute(
+            "INSERT INTO steam_wallet (account_id, suser, balance_fen, pending_fen, uptime)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![account_id, suser, balance_fen, pending_fen, now],
+        )
+        .map_err(|e| format!("failed to insert wallet snapshot: {}", e))?;
+        Ok(())
+    }
+
+    /// 最近一条 Steam 钱包快照。
+    pub fn latest_wallet(&self, account_id: i64) -> Result<Option<SteamWallet>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT account_id, suser, balance_fen, pending_fen, uptime
+                 FROM steam_wallet WHERE account_id = ?1 ORDER BY idpk DESC LIMIT 1",
+            )
+            .map_err(|e| format!("failed to prepare wallet query: {}", e))?;
+        let mut rows = stmt
+            .query_map(params![account_id], read_steam_wallet_row)
+            .map_err(|e| format!("failed to query wallet: {}", e))?;
+        match rows.next() {
+            Some(row) => Ok(Some(
+                row.map_err(|e| format!("failed to read wallet row: {}", e))?,
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// 记录一批已从市场消失的挂单（同一账号同一 listingid 只记一次，保留最早那条）。
+    pub fn mark_listings_gone(
+        &self,
+        account_id: i64,
+        suser: &str,
+        rows: &[SteamListing],
+    ) -> Result<usize, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let now = now_str();
+        let mut n = 0;
+        for l in rows {
+            let changed = conn
+                .execute(
+                    "INSERT OR IGNORE INTO steam_listing_gone
+                        (account_id, suser, listingid, assetid, market_hash_name,
+                         last_price_fen, last_receive_fen, gone_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        account_id,
+                        suser,
+                        l.listingid,
+                        l.assetid,
+                        l.market_hash_name,
+                        l.price_fen,
+                        l.receive_fen,
+                        now
+                    ],
+                )
+                .map_err(|e| format!("failed to insert gone listing: {}", e))?;
+            n += changed;
+        }
+        Ok(n)
+    }
+
+    /// 列出已消失的挂单（最新在前）。`updated_at` 存的是消失时间。
+    pub fn list_gone_listings(&self, account_id: i64) -> Result<Vec<SteamListing>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("db lock poisoned: {}", e))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT listingid, account_id, suser, assetid, market_hash_name,
+                        last_price_fen, last_receive_fen, gone_at
+                 FROM steam_listing_gone WHERE account_id = ?1 ORDER BY idpk DESC LIMIT 200",
+            )
+            .map_err(|e| format!("failed to prepare gone listings query: {}", e))?;
+        let rows = stmt
+            .query_map(params![account_id], read_steam_listing_row)
+            .map_err(|e| format!("failed to query gone listings: {}", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("failed to read gone listing: {}", e))?);
         }
         Ok(out)
     }
