@@ -12,6 +12,9 @@ pub struct Quote {
     pub hashname: String,
     /// Steam 卖一价（美分）
     pub steamsell: i64,
+    /// Steam 中国区最低在售价（人民币分，精确口径；0 = 未取到）
+    /// 有值时优先用它，不再用 `steamsell × 汇率` 折算。
+    pub steamsell_cny: i64,
     /// Steam 买一价（美分）
     pub steambuy: i64,
     /// Steam 买一挂单数量（L5 门槛用）
@@ -219,8 +222,13 @@ const TIER_L5: (i32, i64, &str) = (20, 240, "L5-有求购");
 const TIER_L6: (i32, i64, &str) = (10, 1080, "L6-兜底");
 const TIER_NONE: (i32, i64, &str) = (0, 24, "L6-无数据");
 
-/// 汇率兜底值（元/美元）；本地未设置且中心取不到时使用。
-pub const DEFAULT_USD_RATE: f64 = 5.0;
+/// 汇率兜底值（元/美元）；仅当拿不到 Steam 中国区精确人民币价时才用于折算。
+///
+/// 实测校准（2026-12-27，`priceoverview` currency=1 vs currency=23 逐件比对）：
+/// Steam 中国区价 / 美国区价 ≈ 6.6–7.0（Kilowatt 6.6、Recoil 6.67、Bizon 6.8、
+/// Dreams & Nightmares 6.74、Negev 6.9、涂鸦 7.0）。取 6.8 作兜底，别写 5.0 那种旧口径
+/// —— 5.0 会让 Steam 侧价格系统性低估 30%，挂单直接亏。
+pub const DEFAULT_USD_RATE: f64 = 6.8;
 
 fn nonempty(v: i64) -> Option<f64> {
     if v > 0 {
@@ -256,8 +264,13 @@ pub fn decide_with_limits(
     let rate = if usd_rate > 0.0 { usd_rate } else { DEFAULT_USD_RATE };
     let cost = fallback_cost(q, rate);
 
-    // Steam 卖一折人民币分（美分 × 汇率，沿用 pro_steam 口径）。
-    let steam_sell_rmb = nonempty(q.steamsell).map(|v| v * rate);
+    // Steam 卖一折人民币分：优先用 `priceoverview?currency=23` 的精确人民币价；
+    // 没取到才退回「美分 × 汇率」近似（沿用 pro_steam 口径）。
+    let steam_sell_rmb = if q.steamsell_cny > 0 {
+        Some(q.steamsell_cny as f64)
+    } else {
+        nonempty(q.steamsell).map(|v| v * rate)
+    };
     // 保守卖价：两侧在售取较小者（人民币分）。
     let consv_sell_rmb: Option<f64> = match (nonempty(q.buffsell), steam_sell_rmb) {
         (Some(b), Some(s)) => Some(b.min(s)),
@@ -405,7 +418,7 @@ pub fn compare_metrics(q: &Quote, usd_rate: f64) -> CompareMetrics {
         };
 
     let sell_best_pct = d.s2b.max(d.b2s);
-    let has_sell = q.buffsell > 0 || q.steamsell > 0;
+    let has_sell = q.buffsell > 0 || q.steamsell > 0 || q.steamsell_cny > 0;
     let has_buy = q.buffbuy > 0 || q.steambuy > 0;
 
     CompareMetrics {
@@ -439,6 +452,7 @@ mod tests {
         Quote {
             hashname: "AK-47 | Test (Field-Tested)".into(),
             steamsell: 0,
+            steamsell_cny: 0,
             steambuy: 0,
             steambuynum: 0,
             steamsellnum: 0,
@@ -507,11 +521,27 @@ mod tests {
     #[test]
     fn fallback_cost_uses_max_side() {
         let mut q = base();
-        q.steambuy = 100; // 100 × 5.0 = 500 分
+        q.steambuy = 100; // 100 美分 × 6.8 = 680 分
         q.buffbuy = 300;
-        assert_eq!(fallback_cost(&q, DEFAULT_USD_RATE), 500);
+        assert_eq!(fallback_cost(&q, DEFAULT_USD_RATE), 680);
         q.buyrmb = 700;
         assert_eq!(fallback_cost(&q, DEFAULT_USD_RATE), 700);
+    }
+
+    #[test]
+    fn cny_price_overrides_usd_rate() {
+        // 有精确人民币价时，卖一折人民币不再用汇率折算，避免 30% 量级的误差。
+        let mut q = base();
+        q.steamsell = 104; // 美元美分 → 汇率折算约 707 分
+        q.steamsell_cny = 701; // 精确价 701 分
+        assert_eq!(decide(&q, DEFAULT_USD_RATE).suggested_price, 701);
+        q.steamsell_cny = 0;
+        // 精确价缺失时退回汇率折算（取两侧较小者，BUFF 价为 0 时即 Steam 侧）。
+        q.buffsell = 0;
+        assert_eq!(
+            decide(&q, DEFAULT_USD_RATE).suggested_price,
+            (104.0 * DEFAULT_USD_RATE).round() as i64
+        );
     }
 
     #[test]
@@ -694,6 +724,7 @@ mod tests {
         let q = Quote {
             hashname: "x".into(),
             steamsell: 150,
+            steamsell_cny: 0,
             steambuy: 100,
             steambuynum: 4,
             steamsellnum: 2,

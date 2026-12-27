@@ -58,6 +58,7 @@ fn entry_to_item(entry: &KitInventoryEntry) -> InventoryItem {
         steambuy: 0,
         steambuynum: 0,
         steamsellnum: 0,
+        steamsell_cny: 0,
         price_at: String::new(),
         raw_json: entry.to_json().to_string(),
     }

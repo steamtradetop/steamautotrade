@@ -8,7 +8,7 @@
 //!   不需要账号和登录态，只带锁美元的 cookie。
 //! - `eCurrency` 必须 == 1（USD），否则视为币种错乱，返回错误让上层换代理重试。
 //! - 返回的买/卖价已是 USD 美分，直接取值，不再 ×100。
-//! - 无买价（无买单）视为无数据。
+//! - 无买价（`cBuyOrders=0`）是真实市场状态，照常返回；买卖皆空才视为无数据。
 
 use std::time::Duration;
 
@@ -70,6 +70,31 @@ fn build_client(resolved: &ResolvedProxy) -> Result<Client, String> {
     builder
         .build()
         .map_err(|e| format!("orderbook HTTP client build failed: {e}"))
+}
+
+/// `priceoverview` 专用客户端：**不发浏览器 UA**。
+///
+/// 实测（2026-12-27）：带 Chrome UA 请求 `priceoverview` 会返回字面量 `null`（Steam 反爬），
+/// 不带 UA 头则正常返回 JSON。同一个代理、同一个 URL，差别只在 UA，所以这里刻意不带。
+fn build_client_no_ua(resolved: &ResolvedProxy) -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(15))
+        .danger_accept_invalid_certs(true)
+        .cookie_store(false)
+        .http1_only();
+
+    builder = match resolved {
+        ResolvedProxy::Direct => builder.no_proxy(),
+        ResolvedProxy::Use(url) => {
+            let socks_h = url.replacen("socks5://", "socks5h://", 1);
+            let proxy = Proxy::all(&socks_h).map_err(|e| format!("invalid proxy '{}': {}", url, e))?;
+            builder.proxy(proxy)
+        }
+    };
+
+    builder
+        .build()
+        .map_err(|e| format!("priceoverview HTTP client build failed: {e}"))
 }
 
 /// 解析新版 orderbook 响应（移植自后端 `parse_json_response`）。
@@ -145,11 +170,133 @@ pub fn parse_json_response(json: &Value) -> Result<SteamPriceResult, String> {
     result.onsalenum = d.get("cSellOrders").and_then(|v| v.as_i64()).unwrap_or(0);
     result.onbuynum = d.get("cBuyOrders").and_then(|v| v.as_i64()).unwrap_or(0);
 
-    // 买价无效（无买单）视为无数据，换代理/跳过
-    if result.steambuy <= 0 {
-        return Err("[orderbook无买价]".to_string());
+    // 无买价（`cBuyOrders=0`）是真实市场状态，不是取数失败：很多冷门皮肤长期没人求购，
+    // 但卖价与在售量依然有效，照常返回让上层能展示、能按卖一价定价。
+    // 只有买、卖、在售量全空（名字打错 / 物品不存在）才算解析失败。
+    if result.steambuy <= 0 && result.steamsell <= 0 && result.onsalenum <= 0 {
+        return Err("[orderbook买卖皆空]".to_string());
     }
     Ok(result)
+}
+
+/// Steam 中国区人民币最低在售价（精确口径）。
+///
+/// `orderbook` 只能按出口 IP 所在区的币种返回：生产走海外代理 → 美元。用汇率折算到人民币
+/// 有 10% 以上误差（美元分刻度太粗，$0.05 与 $0.06 就差 20%）。`priceoverview` 支持显式指定
+/// `currency=23`（人民币）直接拿准确价，是回答"这件在 Steam 中国能卖多少"的唯一可靠来源。
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct CnyPrice {
+    /// 最低在售价（人民币分）；0 = 无在售
+    pub lowest_fen: i64,
+    /// 中位成交价（人民币分）；0 = 无
+    pub median_fen: i64,
+    /// 近期成交量
+    pub volume: i64,
+}
+
+/// 解析 Steam 人民币价字符串（`¥ 7.01` / `¥ 0.86` / `¥ 1,234.56`）为人民币分。
+pub fn parse_cny_fen(s: &str) -> Option<i64> {
+    let cleaned: String = s
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    cleaned.parse::<f64>().ok().map(|v| (v * 100.0).round() as i64)
+}
+
+/// 拉取单件饰品的 Steam 中国区人民币最低在售价（`priceoverview?currency=23`）。
+pub async fn lookup_cny(
+    store: &LocalAccountStore,
+    hashname: &str,
+    appid: i64,
+    attempts: u32,
+) -> Result<(CnyPrice, String), String> {
+    let hash = hashname.trim();
+    if hash.is_empty() {
+        return Err("[hashname为空]".to_string());
+    }
+
+    let resolved = proxy::resolve(store).await;
+    let proxy_label = proxy::describe(&resolved);
+    let client = build_client_no_ua(&resolved)?;
+    let url = format!(
+        "https://steamcommunity.com/market/priceoverview/?appid={}&currency=23&market_hash_name={}",
+        appid,
+        urlencoding::encode(hash)
+    );
+
+    let mut last_err = String::new();
+    for attempt in 1..=attempts {
+        let resp = client
+            .get(&url)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "zh-CN,zh;q=0.9")
+            .send()
+            .await;
+
+        match resp {
+            Ok(resp) => {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(v) => {
+                        if v.get("success").and_then(|b| b.as_bool()) == Some(true) {
+                            let lowest = v
+                                .get("lowest_price")
+                                .and_then(|x| x.as_str())
+                                .and_then(parse_cny_fen)
+                                .unwrap_or(0);
+                            let median = v
+                                .get("median_price")
+                                .and_then(|x| x.as_str())
+                                .and_then(parse_cny_fen)
+                                .unwrap_or(0);
+                            let volume = v
+                                .get("volume")
+                                .and_then(|x| x.as_str())
+                                .and_then(|s| s.replace(',', "").parse::<i64>().ok())
+                                .unwrap_or(0);
+                            if lowest > 0 || median > 0 {
+                                return Ok((
+                                    CnyPrice {
+                                        lowest_fen: lowest,
+                                        median_fen: median,
+                                        volume,
+                                    },
+                                    proxy_label,
+                                ));
+                            }
+                            last_err = format!("[人民币价为空] (HTTP {status}, 代理 {proxy_label})");
+                        } else {
+                            last_err = format!(
+                                "[priceoverview 无此物品] (HTTP {status}, 代理 {proxy_label}); 片段: {}",
+                                truncate(&text, 200)
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        last_err = format!(
+                            "priceoverview 非 JSON 响应 (HTTP {}, 代理 {}): {}; 片段: {}",
+                            status,
+                            proxy_label,
+                            e,
+                            truncate(&text, 200)
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = format!("Steam priceoverview 请求失败 (代理 {proxy_label}): {e}");
+            }
+        }
+
+        if attempt < attempts {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+    }
+    Err(last_err)
 }
 
 /// 构造 orderbook 请求 URL。`qp=[appid,"hashname"]`，空格编码为 `+`（与线上实测一致）。
@@ -181,7 +328,7 @@ fn truncate(body: &str, max: usize) -> String {
     }
 }
 
-/// 单品查询默认重试次数：网络错误、非 USD 口径、无买价都可重试，对齐后端 Step3 的换代理重试。
+/// 单品查询默认重试次数：网络错误、非 USD 口径、买卖皆空都可重试。
 const SINGLE_ATTEMPTS: u32 = 5;
 /// 批量估价每件的重试次数：批量数量多，快速失败以暴露代理/币种问题。
 const BULK_ATTEMPTS: u32 = 2;
@@ -205,7 +352,7 @@ pub async fn lookup_bulk(
 }
 
 /// 拉取单个物品的 Steam 公开盘口。代理解析与登录共用 `proxy::resolve`；
-/// 按 `attempts` 重试（网络错误、非 USD 口径、无买价都可重试）。
+/// 按 `attempts` 重试（网络错误、非 USD 口径、买卖皆空都可重试）。
 pub async fn lookup_with(
     store: &LocalAccountStore,
     hashname: &str,
@@ -320,10 +467,34 @@ mod tests {
     }
 
     #[test]
-    fn test_reject_no_buy_price() {
+    fn test_no_buy_price_still_ok() {
+        // 无求购（cBuyOrders=0）是真实市场状态：买价 0，但卖价/在售量要保留。
         let resp = json!({"data":{"success":true,"data":{
             "amtMaxBuyOrder":0,"amtMinSellOrder":71,"eCurrency":1,
-            "rgCompactBuyOrders":[],"rgCompactSellOrders":[71,4]
+            "rgCompactBuyOrders":[],"rgCompactSellOrders":[71,4],"cBuyOrders":0,"cSellOrders":12
+        }}});
+        let q = parse_json_response(&resp).expect("无买价不应报错");
+        assert_eq!(q.steambuy, 0);
+        assert_eq!(q.steamsell, 71);
+        assert_eq!(q.onsalenum, 12);
+    }
+
+    #[test]
+    fn test_parse_cny_fen() {
+        assert_eq!(parse_cny_fen("¥ 7.01"), Some(701));
+        assert_eq!(parse_cny_fen("¥ 0.86"), Some(86));
+        assert_eq!(parse_cny_fen("¥ 1,234.56"), Some(123456));
+        assert_eq!(parse_cny_fen("¥ 0.05"), Some(5));
+        assert_eq!(parse_cny_fen(""), None);
+        assert_eq!(parse_cny_fen("n/a"), None);
+    }
+
+    #[test]
+    fn test_reject_all_empty() {
+        // 买卖皆空（名字打错 / 物品不存在）才算取数失败。
+        let resp = json!({"data":{"success":true,"data":{
+            "amtMaxBuyOrder":0,"amtMinSellOrder":0,"eCurrency":1,
+            "rgCompactBuyOrders":[],"rgCompactSellOrders":[]
         }}});
         assert!(parse_json_response(&resp).is_err());
     }

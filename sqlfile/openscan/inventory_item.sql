@@ -6,6 +6,8 @@
 --   buff_sell_num   BUFF 在售挂单数量
 --   buff_buy_num   BUFF 求购挂单数量
 --   steamsell/steambuy  Steam 公开盘口最新卖一/买一价（美元美分），本地批量估价回填
+--   steamsell_cny  Steam 中国区最低在售价（人民币分，priceoverview?currency=23 精确口径；
+--                 该端点限流极严，只在单件查询时写，批量估价留 0，策略按汇率折算）
 --   price_at       最近一次本地估价时间
 -- ============================================================
 CREATE TABLE IF NOT EXISTS inventory_item (

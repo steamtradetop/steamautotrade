@@ -79,6 +79,9 @@ pub struct InventoryItem {
     /// Steam 买一/卖一挂单数量（对齐 pro_steam basic.steambuynum / steamsellnum）。
     pub steambuynum: i64,
     pub steamsellnum: i64,
+    /// Steam 中国区最低在售价（人民币分，`priceoverview?currency=23` 精确口径）；
+    /// 0 = 未取到。`steamsell` 是美元美分，折人民币有 10%+ 误差，策略优先用本字段。
+    pub steamsell_cny: i64,
     /// 最近一次本地估价时间。
     pub price_at: String,
     /// Kept in the local SQLite only; never serialized to the Web UI.
@@ -484,6 +487,7 @@ impl LocalAccountStore {
             ("steambuy", "INTEGER NOT NULL DEFAULT 0"),
             ("steambuynum", "INTEGER NOT NULL DEFAULT 0"),
             ("steamsellnum", "INTEGER NOT NULL DEFAULT 0"),
+            ("steamsell_cny", "INTEGER NOT NULL DEFAULT 0"),
             ("price_at", "TEXT NOT NULL DEFAULT ''"),
         ];
         for (col, decl) in price_columns {
@@ -940,7 +944,7 @@ impl LocalAccountStore {
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
                         amount, tradable, marketable, icon_url, sellprice_fen,
                         buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy,
-                        steambuynum, steamsellnum, price_at
+                        steambuynum, steamsellnum, steamsell_cny, price_at
                  FROM inventory_item
                 WHERE account_id = ?1
                 ORDER BY name, assetid",
@@ -969,7 +973,8 @@ impl LocalAccountStore {
                     steambuy: r.get(15)?,
                     steambuynum: r.get(16)?,
                     steamsellnum: r.get(17)?,
-                    price_at: r.get(18)?,
+                    steamsell_cny: r.get(18)?,
+                    price_at: r.get(19)?,
                     raw_json: String::new(),
                 })
             })
@@ -992,7 +997,7 @@ impl LocalAccountStore {
                 "SELECT assetid, classid, instanceid, name, market_name, item_type,
                         amount, tradable, marketable, icon_url, sellprice_fen,
                         buffbuy_fen, buff_sell_num, buff_buy_num, steamsell, steambuy,
-                        steambuynum, steamsellnum, price_at
+                        steambuynum, steamsellnum, steamsell_cny, price_at
                  FROM inventory_item
                  ORDER BY market_name, assetid",
             )
@@ -1020,7 +1025,8 @@ impl LocalAccountStore {
                     steambuy: r.get(15)?,
                     steambuynum: r.get(16)?,
                     steamsellnum: r.get(17)?,
-                    price_at: r.get(18)?,
+                    steamsell_cny: r.get(18)?,
+                    price_at: r.get(19)?,
                     raw_json: String::new(),
                 })
             })
@@ -1080,8 +1086,8 @@ impl LocalAccountStore {
                     account_id, appid, contextid, assetid, classid, instanceid,
                     name, market_name, item_type, amount, tradable, marketable,
                     icon_url, sellprice_fen, buffbuy_fen, buff_sell_num, buff_buy_num,
-                    steamsell, steambuy, steambuynum, steamsellnum, price_at, raw_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                    steamsell, steambuy, steambuynum, steamsellnum, steamsell_cny, price_at, raw_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
                 params![
                     account_id,
                     snapshot.appid,
@@ -1104,6 +1110,7 @@ impl LocalAccountStore {
                     item.steambuy,
                     item.steambuynum,
                     item.steamsellnum,
+                    item.steamsell_cny,
                     item.price_at,
                     item.raw_json,
                     refreshed_at,
@@ -1117,6 +1124,7 @@ impl LocalAccountStore {
     }
 
     /// 回填单件饰品的 Steam 盘口最新价与挂单数量（美元美分/数量）；0 表示暂无有效盘口。
+    /// `steamsell_cny` 为 Steam 中国区人民币最低在售价（人民币分，精确口径；0=未取到）。
     #[allow(clippy::too_many_arguments)]
     pub fn apply_item_price(
         &self,
@@ -1127,6 +1135,7 @@ impl LocalAccountStore {
         steambuy: i64,
         steambuynum: i64,
         steamsellnum: i64,
+        steamsell_cny: i64,
     ) -> Result<(), String> {
         let conn = self
             .conn
@@ -1135,9 +1144,20 @@ impl LocalAccountStore {
         let ts = now_str();
         conn.execute(
             "UPDATE inventory_item
-                SET steamsell = ?1, steambuy = ?2, steambuynum = ?3, steamsellnum = ?4, price_at = ?5
-              WHERE account_id = ?6 AND appid = ?7 AND assetid = ?8",
-            params![steamsell, steambuy, steambuynum, steamsellnum, ts, account_id, appid, assetid],
+                SET steamsell = ?1, steambuy = ?2, steambuynum = ?3, steamsellnum = ?4,
+                    steamsell_cny = ?5, price_at = ?6
+              WHERE account_id = ?7 AND appid = ?8 AND assetid = ?9",
+            params![
+                steamsell,
+                steambuy,
+                steambuynum,
+                steamsellnum,
+                steamsell_cny,
+                ts,
+                account_id,
+                appid,
+                assetid
+            ],
         )
         .map_err(|e| format!("failed to update item price: {}", e))?;
         Ok(())
@@ -2481,6 +2501,7 @@ mod tests {
                     steambuy: 0,
                     steambuynum: 0,
                     steamsellnum: 0,
+                    steamsell_cny: 0,
                     price_at: String::new(),
                     raw_json: "{\"tradable\":1}".into(),
                 },
@@ -2503,6 +2524,7 @@ mod tests {
                     steambuy: 0,
                     steambuynum: 0,
                     steamsellnum: 0,
+                    steamsell_cny: 0,
                     price_at: String::new(),
                     raw_json: "{}".into(),
                 },

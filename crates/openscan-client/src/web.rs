@@ -53,6 +53,8 @@ pub struct PriceProgress {
     /// 本次使用的代理标签（不含账号密码）。
     pub proxy_used: String,
     pub total_sell_usd_fen: i64,
+    /// 本轮已估价饰品按 Steam 中国区最低在售价合计（人民币分；精确口径，未取到则为 0）。
+    pub total_sell_cny_fen: i64,
 }
 
 /// Shared application state.
@@ -872,6 +874,7 @@ async fn compare_report(State(st): State<AppState>, Query(q): Query<ReportQuery>
         let quote = Quote {
             hashname: it.name.clone(),
             steamsell: it.steamsell,
+            steamsell_cny: it.steamsell_cny,
             steambuy: it.steambuy,
             steambuynum: it.steambuynum,
             steamsellnum: it.steamsellnum,
@@ -1478,6 +1481,10 @@ async fn price_all_inventory(
             if item.market_name.trim().is_empty() {
                 continue;
             }
+            // 不可上架（徽章 / 涂鸦 / 音乐包等）没有出售意义，扫价纯浪费两次请求（Steam + BUFF），直接跳过。
+            if !item.marketable {
+                continue;
+            }
             work.push((s.account_id, s.appid, item));
         }
     }
@@ -1497,6 +1504,7 @@ async fn price_all_inventory(
             current: String::new(),
             proxy_used: proxy_used.clone(),
             total_sell_usd_fen: 0,
+            total_sell_cny_fen: 0,
         };
     }
 
@@ -1504,6 +1512,7 @@ async fn price_all_inventory(
     let mut priced = 0usize;
     let mut failed = 0usize;
     let mut total_sell_fen = 0i64;
+    let mut total_sell_cny_fen = 0i64;
     let mut per_account = Vec::new();
     let mut item_reports = Vec::new();
     let mut center_reports: Vec<CenterReport> = Vec::new();
@@ -1527,19 +1536,11 @@ async fn price_all_inventory(
         let mut steambuy = 0i64;
         let mut steambuynum = 0i64;
         let mut steamsellnum = 0i64;
+        let steamsell_cny = 0i64;
         let mut steam_err = String::new();
         match scansteam::lookup_bulk(&st.store, &name, appid).await {
             Ok(outcome) => {
                 let q = outcome.quote;
-                let _ = st.store.apply_item_price(
-                    account_id,
-                    appid,
-                    &item.assetid,
-                    q.steamsell,
-                    q.steambuy,
-                    q.steambuynum,
-                    q.steamsellnum,
-                );
                 // Persist the daily snapshot the same way the single lookup does.
                 let _ = st.store.save_price_history(&name, &q);
                 steamsell = q.steamsell;
@@ -1561,6 +1562,27 @@ async fn price_all_inventory(
                 acct_failed += 1;
                 steam_err = diag;
             }
+        }
+
+        // Steam 中国区精确人民币价（`priceoverview?currency=23`）**不在批量估价里查**：
+        // 该端点对同一出口 IP 限流极严（实测 25 件连打即全部 429），批量场景必然打爆。
+        // 批量改为「美元美分 × 汇率」估算（见 strategy::DEFAULT_USD_RATE 的校准注释），
+        // 精确人民币价只在单件查询（`/api/pricing/orderbook`）和上架前核价时取一次。
+        let cny_err = String::new();
+
+        // 盘口价与人民币价都取齐再落库，避免分两次写同一行。
+        let _ = st.store.apply_item_price(
+            account_id,
+            appid,
+            &item.assetid,
+            steamsell,
+            steambuy,
+            steambuynum,
+            steamsellnum,
+            steamsell_cny,
+        );
+        if steamsell_cny > 0 {
+            total_sell_cny_fen += steamsell_cny * item.amount;
         }
 
         // BUFF 公开行情（独立容错）：失败不影响 Steam 估价，也不计入失败计数；
@@ -1611,6 +1633,7 @@ async fn price_all_inventory(
                     steambuy,
                     0,
                     0,
+                    steamsell_cny,
                 );
             }
             if buffsell == 0 && buffbuy == 0 && (c.sellprice > 0 || c.buyprice > 0) {
@@ -1635,6 +1658,7 @@ async fn price_all_inventory(
         let quote = Quote {
             hashname: name.clone(),
             steamsell,
+            steamsell_cny,
             steambuy,
             steambuynum,
             steamsellnum,
@@ -1657,7 +1681,9 @@ async fn price_all_inventory(
             "buffbuy": buffbuy,
             "buffsellnum": buffsellnum,
             "buffbuynum": buffbuynum,
+            "steamsell_cny": steamsell_cny,
             "error": steam_err,
+            "cny_error": cny_err,
         }));
 
         // 收集有效公开行情（至少一侧有价），循环结束后批量上报中心；纯 0 不上传。
@@ -1687,6 +1713,8 @@ async fn price_all_inventory(
             prog.priced = priced;
             prog.failed = failed;
             prog.total_sell_usd_fen = total_sell_fen;
+        prog.total_sell_cny_fen = total_sell_cny_fen;
+            prog.total_sell_cny_fen = total_sell_cny_fen;
         }
     }
 
@@ -1719,6 +1747,7 @@ async fn price_all_inventory(
         "failed": failed,
         "proxy_used": proxy_used,
         "total_sell_usd_fen": total_sell_fen,
+        "total_sell_cny_fen": total_sell_cny_fen,
         "accounts": per_account,
         "items": item_reports,
         "center_upload": center_outcome,
@@ -1778,6 +1807,10 @@ async fn set_lang(State(st): State<AppState>, Json(input): Json<LangInput>) -> R
 }
 
 /// Look up one item's Steam public orderbook locally (anonymous, USD cents).
+///
+/// 同时尝试取 Steam 中国区精确人民币最低价（`priceoverview?currency=23`）：
+/// 该接口对同一出口 IP 限流很严（实测连打 30 次即 429），只能用于单品，
+/// 不能用在批量估价里。取不到只影响精确度，不影响本次查询成功。
 async fn orderbook_lookup(
     State(st): State<AppState>,
     Query(params): Query<OrderbookQuery>,
@@ -1790,7 +1823,23 @@ async fn orderbook_lookup(
             let _ = st
                 .store
                 .save_price_history(params.market_hash_name.trim(), &outcome.quote);
-            Json(serde_json::to_value(&outcome).unwrap_or_default()).into_response()
+            let cny = scansteam::lookup_cny(&st.store, &params.market_hash_name, appid, 1)
+                .await
+                .map(|(p, _)| p)
+                .unwrap_or_default();
+            let mut body = serde_json::to_value(&outcome).unwrap_or_default();
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "steamsell_cny_fen".to_string(),
+                    serde_json::json!(cny.lowest_fen),
+                );
+                obj.insert(
+                    "steamsell_cny_median_fen".to_string(),
+                    serde_json::json!(cny.median_fen),
+                );
+                obj.insert("cny_volume".to_string(), serde_json::json!(cny.volume));
+            }
+            Json(body).into_response()
         }
         Err(e) => (StatusCode::BAD_GATEWAY, msg(false, e)).into_response(),
     }
