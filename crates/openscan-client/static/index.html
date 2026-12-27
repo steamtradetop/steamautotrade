@@ -33,10 +33,14 @@
   label { display:flex; flex-direction:column; gap:4px; color:var(--mut); font-size:12px; }
   input { background:#0d1117; border:1px solid var(--line); color:var(--fg); border-radius:6px; padding:8px 10px; min-width:180px; font-size:13px; }
   input:focus { outline:none; border-color:var(--acc); }
-  button { background:var(--acc); color:#06121f; border:none; border-radius:6px; padding:9px 16px; font-weight:600; cursor:pointer; font-size:13px; }
-  button.ghost { background:transparent; color:var(--fg); border:1px solid var(--line); }
-  button.danger { background:transparent; color:var(--bad); border:1px solid var(--bad); }
+  button { background:var(--acc); color:#06121f; border:1px solid var(--acc); border-radius:6px; padding:8px 14px; font-weight:600; cursor:pointer; font-size:13px; }
+  button.ghost { background:rgba(139,148,158,.10); color:var(--fg); border:1px solid #3a4550; }
+  button.ghost:hover { background:rgba(88,166,255,.14); border-color:var(--acc); color:var(--acc); }
+  button.danger { background:transparent; color:var(--bad); border:1px solid rgba(248,81,73,.45); }
+  button.danger:hover { background:rgba(248,81,73,.12); border-color:var(--bad); }
   button:disabled { opacity:.5; cursor:not-allowed; }
+  .actions { display:flex; gap:6px; flex-wrap:wrap; }
+  .actions button { padding:7px 12px; font-size:12px; }
   .lang { display:flex; gap:4px; }
   .lang button { padding:6px 12px; font-size:12px; }
   .lang button.active { background:var(--acc); color:#06121f; }
@@ -157,8 +161,6 @@
             <tr>
               <th data-i18n="th_id"></th><th data-i18n="th_account"></th><th>SteamID</th>
               <th data-i18n="th_platform"></th><th data-i18n="th_state"></th>
-              <th data-i18n="th_inventory"></th><th data-i18n="th_tradable"></th>
-              <th data-i18n="th_inventory_refreshed"></th><th data-i18n="th_inventory_status"></th>
               <th data-i18n="th_action"></th>
             </tr>
           </thead>
@@ -498,6 +500,24 @@
   </div>
 </div>
 
+<div id="buff-modal" class="modal-mask" hidden>
+  <div class="modal" style="width:min(520px,100%)">
+    <h2 data-i18n="h_buff"></h2>
+    <div class="row">
+      <label><span data-i18n="lbl_buff"></span>
+        <input id="buff-cookie-text" data-ph="ph_buff" autocomplete="off" style="min-width:100%" />
+      </label>
+    </div>
+    <div class="note" data-i18n="note_buff"></div>
+    <div id="buff-msg" class="msg"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="btn-buff-web" data-i18n="btn_buff_web"></button>
+      <button class="ghost" id="btn-buff-cancel" data-i18n="btn_cancel"></button>
+      <button id="btn-buff-save" data-i18n="btn_save"></button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = (id) => document.getElementById(id);
 const tbody = $('tbody');
@@ -595,11 +615,10 @@ const I18N = {
     th_id: 'ID', th_account: 'Account', th_cred: 'Credentials', th_updated: 'Updated', th_action: 'Action',
     th_platform: 'Platforms', th_state: 'State',
     plat_steam: 'Steam', plat_buff: 'BUFF',
-    state_active: 'Current', state_on: 'Enabled', state_off: 'Disabled',
-    btn_buff: 'BUFF cookie', btn_buff_login: 'BUFF login', btn_buff_paste: 'Paste',
+    state_on: 'Enabled', state_off: 'Disabled',
+    btn_buff: 'BUFF', h_buff: 'BUFF credentials', note_buff: 'Log in in the popup and the cookie fills the box below; or paste it manually. Saved locally only, no BUFF request is sent.', btn_buff_web: 'Log in in browser', btn_save: 'Save', msg_buff_saved: 'Saved locally.',
     buff_login_launching: 'Opening the login window…', buff_login_waiting: 'Please finish login in the popped-up window; it fills in automatically.',
-    buff_login_ing: 'Opening…',
-    btn_state_on: 'Enable', btn_state_off: 'Disable', btn_activate: 'Set current',
+    btn_state_on: 'Enable', btn_state_off: 'Disable',
     lbl_buff: 'BUFF Cookie (optional)', ph_buff: 'Paste the BUFF session cookie; saved locally only, no BUFF request is made.',
     err_account_exists: 'This account is already bound.', err_account_disabled: 'This account is disabled; enable it first.',
     btn_refresh_inventory: 'Refresh inventory',
@@ -625,7 +644,7 @@ const I18N = {
     msg_inv_empty: 'No cached inventory items. Click "Stock" to refresh this account.',
     empty: 'No accounts yet. Click "Add account" to get started.',
     pwd: 'pwd', sda: 'sda', none: 'none', saved_chars: 'saved ({n} chars)',
-    login: 'Login', del: 'Delete', code: '2FA code',
+    login: 'Steam login', del: 'Delete', code: '2FA code',
     code_fail: 'Could not get code (check SDA / salt)', code_hint: 'refreshes every 30s',
     copy_tip: 'click to copy', copied: 'copied!', copy_fail: 'copy failed — select manually',
     msg_add_ok: 'account added', msg_del_ok: 'Account #{id} deleted',
@@ -759,11 +778,10 @@ const I18N = {
     th_id: 'ID', th_account: '账号', th_cred: '凭据', th_updated: '更新于', th_action: '操作',
     th_platform: '平台绑定', th_state: '状态',
     plat_steam: 'Steam', plat_buff: 'BUFF',
-    state_active: '当前', state_on: '启用', state_off: '禁用',
-    btn_buff: 'BUFF 凭据', btn_buff_login: 'BUFF 登录', btn_buff_paste: '手动粘贴',
+    state_on: '启用', state_off: '禁用',
+    btn_buff: 'BUFF', h_buff: 'BUFF 凭据', note_buff: '在弹出的窗口登录后，Cookie 会自动填到下方文本框；也可以手动粘贴。保存后只存本机，不会发起 BUFF 请求。', btn_buff_web: '打开网页登录', btn_save: '保存', msg_buff_saved: '已保存（仅本机）。',
     buff_login_launching: '正在打开登录窗口…', buff_login_waiting: '请在弹出的窗口完成登录，成功后自动回填。',
-    buff_login_ing: '打开中…',
-    btn_state_on: '启用', btn_state_off: '禁用', btn_activate: '设为当前',
+    btn_state_on: '启用', btn_state_off: '禁用',
     lbl_buff: 'BUFF Cookie（可选）', ph_buff: '粘贴 BUFF 会话 Cookie；仅本机保存，客户端不会发起任何 BUFF 请求。',
     err_account_exists: '该账号已绑定，请勿重复添加。', err_account_disabled: '该账号已禁用，请先启用。',
     btn_refresh_inventory: '刷新库存',
@@ -789,7 +807,7 @@ const I18N = {
     msg_inv_empty: '没有缓存的库存明细。点「库存」先刷新这个账号。',
     empty: '还没有账号，点「添加账号」开始使用。',
     pwd: '密码', sda: 'SDA', none: '无', saved_chars: '已保存（{n} 字符）',
-    login: '登录', del: '删除', code: '二次码',
+    login: 'Steam 登录', del: '删除', code: '二次码',
     code_fail: '获取失败（检查 SDA / salt）', code_hint: '每 30 秒自动刷新',
     copy_tip: '点击复制', copied: '已复制！', copy_fail: '复制失败，请手动选中',
     msg_add_ok: '账号已添加', msg_del_ok: '账号 #{id} 已删除',
@@ -905,6 +923,8 @@ function renderMarket() {
   const list = $('market-list');
   list.innerHTML = '';
   for (const m of MODULES) {
+    // 内置常驻模块（应用市场、关于我们）不可开关，不进这个列表。
+    if (m.default_enabled) continue;
     const row = document.createElement('div');
     row.className = 'market-card';
     const placeTag = m.placeholder ? '<span class="tag soon">' + t('tag_placeholder') + '</span>' : '';
@@ -912,9 +932,7 @@ function renderMarket() {
     // Dependencies turn on automatically when this module is enabled, so they are
     // shown as a plain note rather than a blocker.
     let action;
-    if (m.default_enabled) {
-      action = '<span class="tag">★</span>';
-    } else if (m.enabled) {
+    if (m.enabled) {
       action = '<button class="ghost" data-disable="' + m.id + '">' + t('btn_disable') + '</button>';
     } else {
       action = '<button data-enable="' + m.id + '">' + t('btn_enable') + '</button>';
@@ -1011,26 +1029,11 @@ async function loadAccounts() {
   try {
     const list = await api('/api/accounts');
     accountCache = list;
-    let invList = [];
-    try { invList = await api('/api/inventory'); } catch (e) { /* keep account list usable */ }
-    const invMap = new Map(invList.map(x => [x.account_id, x]));
 
     tbody.innerHTML = '';
     $('empty').style.display = list.length ? 'none' : 'block';
     for (const a of list) {
       const tr = document.createElement('tr');
-      const inv = invMap.get(a.id);
-      const hasCache = inv && (inv.status === 'ok' || inv.last_refresh_at);
-      const invCount = hasCache ? String(inv.total_items) : '<span class="pill off">' + t('inv_none') + '</span>';
-      const tradableCount = hasCache ? String(inv.tradable_items) : '<span class="pill off">' + t('inv_none') + '</span>';
-      const refreshedAt = inv && inv.last_refresh_at ? escapeHtml(inv.last_refresh_at) : '-';
-      let statusCell = '<span class="pill off">' + t('inv_status_never') + '</span>';
-      if (inv && inv.status === 'ok') statusCell = '<span class="pill ok">' + t('inv_status_ok') + '</span>';
-      if (inv && inv.status === 'error') {
-        const title = inv.last_error ? ' title="' + escapeHtml(inv.last_error) + '"' : '';
-        statusCell = '<span class="pill bad"' + title + '>' + t('inv_status_error') + '</span>';
-      }
-
       const enabled = a.state !== 0;
       const steamPill = a.cookie_len
         ? '<span class="pill ok">' + t('plat_steam') + '</span>'
@@ -1038,11 +1041,9 @@ async function loadAccounts() {
       const buffPill = a.has_buff
         ? '<span class="pill ok">' + t('plat_buff') + '</span>'
         : '<span class="pill off">' + t('plat_buff') + '</span>';
-      const stateCell = a.is_active
-        ? '<span class="pill ok">' + t('state_active') + '</span>'
-        : (enabled
-            ? '<span class="pill ok">' + t('state_on') + '</span>'
-            : '<span class="pill bad">' + t('state_off') + '</span>');
+      const stateCell = enabled
+        ? '<span class="pill ok">' + t('state_on') + '</span>'
+        : '<span class="pill bad">' + t('state_off') + '</span>';
       const stateBtn = enabled
         ? '<button class="ghost" data-state="' + a.id + '">' + t('btn_state_off') + '</button> '
         : '<button class="ghost" data-state="' + a.id + '">' + t('btn_state_on') + '</button> ';
@@ -1053,18 +1054,10 @@ async function loadAccounts() {
         '<td>' + escapeHtml(a.steamid || '-') + '</td>' +
         '<td>' + steamPill + ' ' + buffPill + '</td>' +
         '<td>' + stateCell + '</td>' +
-        '<td>' + invCount + '</td>' +
-        '<td>' + tradableCount + '</td>' +
-        '<td>' + refreshedAt + '</td>' +
-        '<td>' + statusCell + '</td>' +
-        '<td>' +
+        '<td class="actions">' +
           '<button class="ghost" data-code="' + a.id + '">' + t('code') + '</button> ' +
-          '<button data-login="' + a.id + '">' + t('login') + '</button> ' +
-          '<button class="ghost" data-invrefresh="' + a.id + '">' + t('inv_refresh_short') + '</button> ' +
-          '<button class="ghost" data-inventory="' + a.id + '">' + t('inv_detail') + '</button> ' +
-          '<button class="ghost" data-buff-login="' + a.id + '">' + t('btn_buff_login') + '</button> ' +
-          '<button class="ghost" data-buff="' + a.id + '" title="' + t('ph_buff') + '">' + t('btn_buff_paste') + '</button> ' +
-          '<button class="ghost" data-activate="' + a.id + '">' + t('btn_activate') + '</button> ' +
+          '<button class="ghost" data-login="' + a.id + '">' + t('login') + '</button> ' +
+          '<button class="ghost" data-buff="' + a.id + '">' + t('btn_buff') + '</button> ' +
           stateBtn +
           '<button class="danger" data-del="' + a.id + '">' + t('del') + '</button>' +
         '</td>';
@@ -1072,11 +1065,7 @@ async function loadAccounts() {
     }
     tbody.querySelectorAll('[data-code]').forEach(b => b.onclick = () => showCode(b.getAttribute('data-code'), b));
     tbody.querySelectorAll('[data-login]').forEach(b => b.onclick = () => doLogin(b.getAttribute('data-login'), b));
-    tbody.querySelectorAll('[data-invrefresh]').forEach(b => b.onclick = () => doRefreshInventory(b.getAttribute('data-invrefresh'), b));
-    tbody.querySelectorAll('[data-inventory]').forEach(b => b.onclick = () => showInventory(b.getAttribute('data-inventory')));
-    tbody.querySelectorAll('[data-buff-login]').forEach(b => b.onclick = () => doBuffLogin(b.getAttribute('data-buff-login'), b));
-    tbody.querySelectorAll('[data-buff]').forEach(b => b.onclick = () => doBuffCookie(b.getAttribute('data-buff')));
-    tbody.querySelectorAll('[data-activate]').forEach(b => b.onclick = () => doActivate(b.getAttribute('data-activate')));
+    tbody.querySelectorAll('[data-buff]').forEach(b => b.onclick = () => openBuffModal(b.getAttribute('data-buff')));
     tbody.querySelectorAll('[data-state]').forEach(b => b.onclick = () => doToggleState(b.getAttribute('data-state')));
     tbody.querySelectorAll('[data-del]').forEach(b => b.onclick = () => doDelete(b.getAttribute('data-del')));
   } catch (e) {
@@ -1206,7 +1195,7 @@ async function saveLimits() {
 let soPlans = [];
 
 function activeAccount() {
-  return accountCache.find(a => a.is_active) || accountCache[0] || null;
+  return accountCache[0] || null;
 }
 
 function soActionLabel(a) {
@@ -2097,18 +2086,42 @@ async function doDelete(id) {
   }
 }
 
-async function doBuffLogin(id, btn) {
+let buffModalAccount = null;
+
+function setBuffMsg(text, ok) { setMsg($('buff-msg'), text, ok); }
+
+async function openBuffModal(id) {
+  buffModalAccount = id;
+  $('buff-cookie-text').value = '';
+  setBuffMsg('', true);
+  $('buff-modal').hidden = false;
+  try {
+    const data = await api('/api/accounts/' + id + '/buff-cookie');
+    $('buff-cookie-text').value = data.cookie || '';
+  } catch (e) { /* 未绑定则留空 */ }
+}
+
+function closeBuffModal() {
   stopBuffPoll();
-  if (btn) { btn.disabled = true; btn.textContent = t('buff_login_ing'); }
-  setMsg($('login-msg'), t('buff_login_launching'), true);
+  $('buff-modal').hidden = true;
+  buffModalAccount = null;
+}
+
+async function buffWebLogin() {
+  const id = buffModalAccount;
+  if (id == null) return;
+  stopBuffPoll();
+  const btn = $('btn-buff-web');
+  btn.disabled = true;
+  setBuffMsg(t('buff_login_launching'), true);
   try {
     const res = await api('/api/accounts/' + id + '/buff-login/start', { method: 'POST' });
-    setMsg($('login-msg'), res.message || t('buff_login_waiting'), true);
+    setBuffMsg(res.message || t('buff_login_waiting'), true);
     pollBuffLogin(id);
   } catch (e) {
-    setMsg($('login-msg'), e.message, false);
+    setBuffMsg(e.message, false);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = t('btn_buff_login'); }
+    btn.disabled = false;
   }
 }
 
@@ -2119,36 +2132,35 @@ function pollBuffLogin(id) {
     try {
       s = await api('/api/accounts/' + id + '/buff-login/status');
     } catch (e) {
-      setMsg($('login-msg'), e.message, false);
+      setBuffMsg(e.message, false);
       stopBuffPoll();
       return;
     }
-    setMsg($('login-msg'), s.message || '', s.state !== 'failed');
-    if (s.state === 'ready') { stopBuffPoll(); loadAccounts(); }
-    else if (s.state === 'failed') { stopBuffPoll(); }
+    setBuffMsg(s.message || '', s.state !== 'failed');
+    if (s.state === 'ready') {
+      stopBuffPoll();
+      try {
+        const data = await api('/api/accounts/' + id + '/buff-cookie');
+        $('buff-cookie-text').value = data.cookie || '';
+      } catch (e) { /* 回填失败不阻断 */ }
+      loadAccounts();
+    } else if (s.state === 'failed') { stopBuffPoll(); }
   }, 2000);
 }
 
-async function doBuffCookie(id) {
-  const cookie = prompt(t('ph_buff'), '');
-  if (cookie === null) return;
+async function saveBuffCookie() {
+  const id = buffModalAccount;
+  if (id == null) return;
+  const cookie = $('buff-cookie-text').value.trim();
   try {
     await api('/api/accounts/' + id + '/buff-cookie', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cookie: cookie.trim() })
+      body: JSON.stringify({ cookie })
     });
+    setBuffMsg(t('msg_buff_saved'), true);
     loadAccounts();
   } catch (e) {
-    setMsg($('login-msg'), e.message, false);
-  }
-}
-
-async function doActivate(id) {
-  try {
-    await api('/api/accounts/' + id + '/activate', { method: 'POST' });
-    loadAccounts();
-  } catch (e) {
-    setMsg($('login-msg'), e.message, false);
+    setBuffMsg(e.message, false);
   }
 }
 
@@ -2191,6 +2203,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if (!$('add-modal').hidden) closeAddModal();
   else if (!$('inventory-modal').hidden) closeInventoryModal();
+  else if (!$('buff-modal').hidden) closeBuffModal();
 });
 $('btn-add').onclick = doAdd;
 $('btn-refresh').onclick = loadAccounts;
@@ -2210,6 +2223,12 @@ $('btn-cmp-refresh').onclick = loadCompare;
 $('btn-inventory-cancel').onclick = () => { $('inventory-modal').hidden = true; };
 $('inventory-modal').addEventListener('click', (e) => {
   if (e.target === $('inventory-modal')) $('inventory-modal').hidden = true;
+});
+$('btn-buff-web').onclick = buffWebLogin;
+$('btn-buff-cancel').onclick = closeBuffModal;
+$('btn-buff-save').onclick = saveBuffCookie;
+$('buff-modal').addEventListener('click', (e) => {
+  if (e.target === $('buff-modal')) closeBuffModal();
 });
 $('btn-salt-save').onclick = () => saveSalt($('in-salt').value);
 $('btn-salt-clear').onclick = () => saveSalt('');

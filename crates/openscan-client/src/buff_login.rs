@@ -298,6 +298,51 @@ struct Cookie {
     domain: String,
 }
 
+/// 从 `/json/list` 里挑出 BUFF 页面标签页的 page 级调试端点。
+/// 新版 Chromium/Edge 只在 page target 上暴露 Network 域；browser 级端点调
+/// `Network.getAllCookies` 会返回 "wasn't found"。页面尚未注册时返回 None。
+async fn pick_buff_page_ws(client: &reqwest::Client, base: &str) -> Option<String> {
+    let list_url = format!("{}/json/list", base);
+    let list: serde_json::Value = client
+        .get(&list_url)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let targets = list.as_array()?;
+    for target in targets {
+        let ty = target.get("type").and_then(|v| v.as_str()).unwrap_or_default();
+        let url = target.get("url").and_then(|v| v.as_str()).unwrap_or_default();
+        let ws = target
+            .get("webSocketDebuggerUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        if ty == "page" && url.contains(BUFF_HOST) && !ws.is_empty() {
+            return Some(ws.to_string());
+        }
+    }
+    None
+}
+
+/// 浏览器级调试端点（兜底；在新版 Chromium/Edge 上 Network 域可能不可用）。
+async fn browser_ws(client: &reqwest::Client, base: &str) -> Option<String> {
+    let version_url = format!("{}/json/version", base);
+    let version: serde_json::Value = client
+        .get(&version_url)
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    version
+        .get("webSocketDebuggerUrl")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
 /// 通过本机调试通道读取 BUFF 域 Cookie；齐全返回回填用 Cookie 串，否则 None。
 async fn read_buff_cookie(port: u16) -> Result<Option<String>, String> {
     // 调试通道只连 127.0.0.1，必须直连，不能走系统/手动代理。
@@ -305,20 +350,15 @@ async fn read_buff_cookie(port: u16) -> Result<Option<String>, String> {
         .no_proxy()
         .build()
         .map_err(|e| format!("本地调试通道初始化失败: {}", e))?;
-    let version_url = format!("http://127.0.0.1:{}/json/version", port);
-    let version: serde_json::Value = client
-        .get(&version_url)
-        .send()
-        .await
-        .map_err(|e| format!("调试通道连接失败: {}", e))?
-        .json()
-        .await
-        .map_err(|e| format!("调试通道响应解析失败: {}", e))?;
-    let ws_url = version
-        .get("webSocketDebuggerUrl")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "调试通道未返回 WebSocket 地址".to_string())?
-        .to_string();
+    let base = format!("http://127.0.0.1:{}", port);
+
+    // 优先 page 级端点（BUFF 标签页），找不到再回退 browser 级端点。
+    let ws_url = match pick_buff_page_ws(&client, &base).await {
+        Some(ws) => ws,
+        None => browser_ws(&client, &base)
+            .await
+            .ok_or_else(|| "调试通道未返回 WebSocket 地址".to_string())?,
+    };
 
     let cookies = fetch_cookies(&ws_url).await?;
 

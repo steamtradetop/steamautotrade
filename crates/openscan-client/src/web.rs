@@ -267,7 +267,7 @@ pub fn router(
         .route("/api/accounts/:id", axum::routing::delete(delete_account))
         .route("/api/accounts/:id/login", post(login_account))
         .route("/api/accounts/:id/code", get(account_code))
-        .route("/api/accounts/:id/buff-cookie", post(save_buff_cookie))
+        .route("/api/accounts/:id/buff-cookie", get(get_buff_cookie).post(save_buff_cookie))
         .route("/api/accounts/:id/buff-login/start", post(buff_login_start))
         .route("/api/accounts/:id/buff-login/status", get(buff_login_status))
         .route("/api/accounts/:id/buff-login/close", post(buff_login_close))
@@ -412,6 +412,14 @@ async fn add_account(State(st): State<AppState>, Json(input): Json<AddAccountInp
     match st.store.update_sda(id, &cipher) {
         Ok(_) => msg(true, "account added (SDA JSON encrypted and saved locally)").into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    }
+}
+
+/// Read the saved BUFF cookie back to the local UI (localhost only; not sent anywhere).
+async fn get_buff_cookie(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    match st.store.buff_cookie_by_id(id) {
+        Ok(cookie) => Json(serde_json::json!({ "cookie": cookie })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, msg(false, e)).into_response(),
     }
 }
 
