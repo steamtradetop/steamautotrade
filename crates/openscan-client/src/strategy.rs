@@ -307,10 +307,15 @@ pub fn decide_with_limits(
         (None, None) => None,
     };
 
-    // 卖 BUFF 利润率（L4 判定用，对齐 pro_steam save_result 的 s2b_profit）：
-    // 以 BUFF 求购价为成本基准，保守卖价按 Steam 抽成折算。
-    let s2b = match (nonempty(q.buffbuy), consv_sell_rmb) {
-        (Some(buy), Some(consv)) => (consv * STEAM_FEE - buy) / buy * 100.0,
+    // 卖 BUFF 利润率（L4 判定用；口径同 pro_steam `s2b_profit`，但卖出价改用它自己的平台价）：
+    // 成本 = BUFF 求购价，卖出 = Steam 卖一折人民币 × 0.87。
+    //
+    // 与 pro_steam `save_result.rs` 的差异（刻意）：那边用 consv_sell_rmb（两侧在售取小）当卖出价，
+    // 会把跨平台利差直接抹平——实测 Dreams：BUFF 求购 500 分 / Steam 卖一 104 美分(707 分)，
+    // 按各自平台价是 +23%，按取小却算成 -12.8%，导致 L4 层永远不触发，挂单价也会被压到低的那一侧
+    // （本机真实踩过：Dreams 按 200 分挂上即被秒扫，白送 1.9 元/件）。
+    let s2b = match (nonempty(q.buffbuy), steam_sell_rmb) {
+        (Some(buy), Some(steam_sell)) => (steam_sell * STEAM_FEE - buy) / buy * 100.0,
         _ => 0.0,
     };
     // 卖 Steam 利润率（L4 判定用，对齐 b2s_profit）：以 Steam 买一为成本基准。
@@ -378,7 +383,10 @@ pub fn decide_with_limits(
     };
 
     // 分层判定（对齐 pro_steam save_result）。
-    let l4 = q.steamsell >= 100 && (s2b >= 2.0 || b2s >= 8.0);
+    // 离群护栏：单侧盘口抓错（例如抓到别的阶位/别的磨损）会把利润率顶到几百 %，
+    // 这种数据不能直接抬成 L4 优先单，先按 L6 挂着等人工看。100% 足够宽松（真实跨平台利差多在 15~40%）。
+    let l4_profit_plausible = (s2b >= 2.0 && s2b <= 100.0) || (b2s >= 8.0 && b2s <= 100.0);
+    let l4 = q.steamsell >= 100 && l4_profit_plausible;
     let l5 = q.steambuynum >= 3 && (q.steamsell > 100 || q.buffsell > 500);
     let l6 = q.steamsell > 100 || q.buffsell > 500;
 
@@ -552,7 +560,8 @@ mod tests {
         q.steambuy = 100;
         q.steambuynum = 5;
         q.buffsell = 300;
-        q.buffbuy = 256;
+        // BUFF 求购远高于 Steam 卖一折算 → s2b 为负，不进 L4，只按求购数量进 L5
+        q.buffbuy = 900;
         let r = decide(&q, DEFAULT_USD_RATE);
         assert_eq!(r.tier, "L5-有求购");
         assert_eq!(r.priority, 20);
@@ -566,7 +575,7 @@ mod tests {
         q.steamsell = 120;
         q.steambuy = 90;
         q.buffsell = 300;
-        q.buffbuy = 290;
+        q.buffbuy = 1000;
         let r = decide(&q, DEFAULT_USD_RATE);
         assert_eq!(r.tier, "L6-兜底");
         assert_eq!(r.priority, 10);
