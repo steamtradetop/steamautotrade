@@ -221,10 +221,25 @@ pub struct StrategyRecord {
     pub runcount: i64,
     pub lastruntime: String,
     pub uptime: String,
-    /// 卖 BUFF 利润率（%）。
+    /// 卖 BUFF 利润率（%；L4 判定口径，同 pro_steam `s2b_profit`）。
     pub s2b: f64,
-    /// 卖 Steam 利润率（%）。
+    /// 卖 Steam 利润率（%；L4 判定口径，同 pro_steam `b2s_profit`）。
     pub b2s: f64,
+    /// 卖 BUFF 到手利润率（%，同 `bper`）。
+    pub bper: f64,
+    /// 卖 Steam 到手利润率（%，同 `sper`；方向判定依据）。
+    pub sper: f64,
+    /// Steam 侧建议挂单价（人民币分，买家实付）。
+    pub steam_sell_fen: i64,
+    /// Steam 侧到手价（人民币分，×0.87）。
+    pub steam_receive_fen: i64,
+    /// BUFF 侧建议挂单价（人民币分）。
+    pub buff_sell_fen: i64,
+    /// BUFF 侧到手价（人民币分，×0.95）。
+    pub buff_receive_fen: i64,
+    /// 目标平台建议挂单价 / 到手价（人民币分）。
+    pub target_sell_fen: i64,
+    pub target_receive_fen: i64,
     /// 兜底成本（人民币分）。
     pub cost: i64,
     /// sell_steam / sell_buff / skip。
@@ -1800,6 +1815,14 @@ impl LocalAccountStore {
             "direction": rec.direction,
             "s2b": rec.s2b,
             "b2s": rec.b2s,
+            "bper": rec.bper,
+            "sper": rec.sper,
+            "steam_sell_fen": rec.steam_sell_fen,
+            "steam_receive_fen": rec.steam_receive_fen,
+            "buff_sell_fen": rec.buff_sell_fen,
+            "buff_receive_fen": rec.buff_receive_fen,
+            "target_sell_fen": rec.target_sell_fen,
+            "target_receive_fen": rec.target_receive_fen,
             "cost": rec.cost,
             "buy_price": rec.buy_price,
             "below_floor": rec.below_floor,
@@ -1870,6 +1893,14 @@ impl LocalAccountStore {
                     uptime: r.get(9)?,
                     s2b: pick("s2b", 0.0),
                     b2s: pick("b2s", 0.0),
+                    bper: pick("bper", 0.0),
+                    sper: pick("sper", 0.0),
+                    steam_sell_fen: info.get("steam_sell_fen").and_then(|v| v.as_i64()).unwrap_or(0),
+                    steam_receive_fen: info.get("steam_receive_fen").and_then(|v| v.as_i64()).unwrap_or(0),
+                    buff_sell_fen: info.get("buff_sell_fen").and_then(|v| v.as_i64()).unwrap_or(0),
+                    buff_receive_fen: info.get("buff_receive_fen").and_then(|v| v.as_i64()).unwrap_or(0),
+                    target_sell_fen: info.get("target_sell_fen").and_then(|v| v.as_i64()).unwrap_or(0),
+                    target_receive_fen: info.get("target_receive_fen").and_then(|v| v.as_i64()).unwrap_or(0),
                     cost: info.get("cost").and_then(|v| v.as_i64()).unwrap_or(0),
                     direction: info.get("direction").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                     buy_price: info.get("buy_price").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -2725,6 +2756,14 @@ mod tests {
             uptime: String::new(),
             s2b: 16.0,
             b2s: 5.0,
+            bper: 15.2,
+            sper: 2.1,
+            steam_sell_fen: 920,
+            steam_receive_fen: 800,
+            buff_sell_fen: 842,
+            buff_receive_fen: 799,
+            target_sell_fen: 842,
+            target_receive_fen: 799,
             cost: 500,
             direction: "sell_buff".into(),
             buy_price: 0,

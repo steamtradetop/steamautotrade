@@ -248,9 +248,10 @@
             <tr>
               <th data-i18n="th_item"></th>
               <th data-i18n="th_strategy_dir"></th>
+              <th data-i18n="th_strategy_steam_side"></th>
+              <th data-i18n="th_strategy_buff_side"></th>
               <th data-i18n="th_strategy_price"></th>
-              <th data-i18n="th_strategy_s2b"></th>
-              <th data-i18n="th_strategy_b2s"></th>
+              <th data-i18n="th_strategy_margin"></th>
               <th data-i18n="th_strategy_tier"></th>
               <th data-i18n="th_strategy_next"></th>
               <th data-i18n="th_strategy_note"></th>
@@ -735,7 +736,7 @@ const I18N = {
     h_strategy: 'Sell advice', btn_strategy_refresh: 'Refresh',
     strategy_empty: 'No advice yet — run batch pricing in Inventory first.',
     strategy_note: 'Advice is computed locally after batch pricing. It is a suggestion only; the open-source client never places an order automatically.',
-    th_strategy_dir: 'Direction', th_strategy_price: 'Suggested price', th_strategy_s2b: 'Margin sell BUFF', th_strategy_b2s: 'Margin sell Steam', th_strategy_tier: 'Tier', th_strategy_next: 'Next review', th_strategy_note: 'Note',
+    th_strategy_dir: 'Direction', th_strategy_price: 'Suggested price', th_strategy_steam_side: 'Steam list / net', th_strategy_buff_side: 'BUFF list / net', th_strategy_margin: 'Margin S / B', th_strategy_s2b: 'Margin sell BUFF', th_strategy_b2s: 'Margin sell Steam', th_strategy_tier: 'Tier', th_strategy_next: 'Next review', th_strategy_note: 'Note',
     h_compare: 'Price compare',
     btn_cmp_by_sell: 'By sell margin', btn_cmp_by_buy: 'By buy spread', btn_cmp_refresh: 'Refresh',
     th_cmp_steam_sell: 'Steam listing', th_cmp_steam_buy: 'Steam buying', th_cmp_buff_sell: 'BUFF listing', th_cmp_buff_buy: 'BUFF buying',
@@ -946,7 +947,7 @@ const I18N = {
     h_strategy: '卖出建议', btn_strategy_refresh: '刷新',
     strategy_empty: '暂无建议结果——请先在库存管理中执行批量估价。',
     strategy_note: '建议在批量估价完成后于本机计算，仅供参考；开源客户端不会自动下单。',
-    th_strategy_dir: '方向', th_strategy_price: '建议价', th_strategy_s2b: '卖BUFF利润率', th_strategy_b2s: '卖Steam利润率', th_strategy_tier: '层级', th_strategy_next: '下次可评', th_strategy_note: '说明',
+    th_strategy_dir: '方向', th_strategy_price: '建议价', th_strategy_steam_side: 'Steam 挂/到手', th_strategy_buff_side: 'BUFF 挂/到手', th_strategy_margin: '到手利润率 S/B', th_strategy_s2b: '卖BUFF利润率', th_strategy_b2s: '卖Steam利润率', th_strategy_tier: '层级', th_strategy_next: '下次可评', th_strategy_note: '说明',
     h_compare: '比价报表',
     btn_cmp_by_sell: '按卖出利润率', btn_cmp_by_buy: '按买入价差', btn_cmp_refresh: '刷新',
     th_cmp_steam_sell: 'Steam 在售', th_cmp_steam_buy: 'Steam 求购', th_cmp_buff_sell: 'BUFF 在售', th_cmp_buff_buy: 'BUFF 求购',
@@ -1437,9 +1438,10 @@ async function loadStrategy() {
       tr.innerHTML =
         '<td>' + escapeHtml(r.hashname) + '</td>' +
         '<td><span class="pill ' + dirCls + '">' + strategyDirLabel(r.direction) + '</span></td>' +
-        '<td>' + cny(r.price) + '</td>' +
-        '<td>' + (Number(r.s2b) || 0).toFixed(1) + '%</td>' +
-        '<td>' + (Number(r.b2s) || 0).toFixed(1) + '%</td>' +
+        '<td>' + sidePrice(r.steam_sell_fen, r.steam_receive_fen) + '</td>' +
+        '<td>' + sidePrice(r.buff_sell_fen, r.buff_receive_fen) + '</td>' +
+        '<td>' + cny(r.target_sell_fen) + '</td>' +
+        '<td>' + marginCell(r) + '</td>' +
         '<td>' + escapeHtml(r.tier || '-') + '</td>' +
         '<td>' + (r.nexttime || '-') + '</td>' +
         '<td>' + escapeHtml(r.decision || '') + '</td>';
@@ -1448,6 +1450,22 @@ async function loadStrategy() {
   } catch (e) {
     setMsg($('strategy-msg'), e.message, false);
   }
+}
+
+// One platform's side: listing price / seller net after fee. Steam nets 87%, BUFF 95%.
+function sidePrice(sellFen, receiveFen) {
+  const sell = Number(sellFen) || 0;
+  const recv = Number(receiveFen) || 0;
+  if (!sell) return '-';
+  return cny(sell) + ' / ' + cny(recv);
+}
+
+// Two-platform margins: Steam (sper) vs BUFF (bper), each on its own net price.
+function marginCell(r) {
+  const sper = Number(r.sper) || 0;
+  const bper = Number(r.bper) || 0;
+  if (!sper && !bper) return '-';
+  return 'S ' + sper.toFixed(1) + '% / B ' + bper.toFixed(1) + '%';
 }
 
 // Price in CNY fen -> "¥12.34"; 0 / missing shows "-" (no live price yet).

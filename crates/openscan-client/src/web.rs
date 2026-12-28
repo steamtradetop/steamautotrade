@@ -293,6 +293,7 @@ pub fn router(
         .route("/api/inventory/price-all", post(price_all_inventory))
         .route("/api/inventory/price-all/status", get(price_all_status))
         .route("/api/strategy", get(list_strategy))
+        .route("/api/strategy/rebuild", post(strategy_rebuild))
         .route("/api/report/compare", get(compare_report))
         .route(
             "/api/strategy/config",
@@ -789,7 +790,8 @@ fn persist_strategy(store: &LocalAccountStore, result: &DecisionResult) {
     let record = StrategyRecord {
         hashname: result.hashname.clone(),
         algorithm: "buysell".to_string(),
-        price: result.suggested_price,
+        // 表内 price 存“目标平台实际要挂的价”（人民币分）；skip 时为 0。
+        price: result.target_sell_fen,
         decision: result.reason.clone(),
         tier: result.tier.clone(),
         priority: result.priority,
@@ -800,6 +802,14 @@ fn persist_strategy(store: &LocalAccountStore, result: &DecisionResult) {
         uptime: String::new(),
         s2b: result.s2b,
         b2s: result.b2s,
+        bper: result.bper,
+        sper: result.sper,
+        steam_sell_fen: result.steam_sell_fen,
+        steam_receive_fen: result.steam_receive_fen,
+        buff_sell_fen: result.buff_sell_fen,
+        buff_receive_fen: result.buff_receive_fen,
+        target_sell_fen: result.target_sell_fen,
+        target_receive_fen: result.target_receive_fen,
         cost: result.cost,
         direction: direction.to_string(),
         buy_price: result.buy_price,
@@ -815,6 +825,96 @@ async fn list_strategy(State(st): State<AppState>) -> Response {
         Ok(rows) => Json(serde_json::json!({ "ok": true, "items": rows })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
     }
+}
+
+/// 用本机已扫价数据重建策略决策：纯本地计算，零网络请求。
+///
+/// 批量估价要打 Steam 盘口（受出口限流约束，25 件约 3 分钟），而决策只用库里已有的
+/// 卖一/买一/BUFF 价，所以调口径、改参数后不必重扫，直接重建即可看到新建议。
+async fn strategy_rebuild(State(st): State<AppState>) -> Response {
+    let items = match st.store.all_inventory_items() {
+        Ok(v) => v,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, msg(false, e)).into_response(),
+    };
+    let rate = resolve_usd_rate(&st.store);
+    let global_config = read_strategy_config(&st.store);
+
+    // 同名聚合（跨账号）：价格补缺取非零优先。
+    let mut agg: HashMap<String, InventoryItem> = HashMap::new();
+    for it in items {
+        let key = if !it.market_name.is_empty() {
+            it.market_name.clone()
+        } else {
+            it.name.clone()
+        };
+        let entry = agg.entry(key).or_insert_with(|| it.clone());
+        if entry.sellprice_fen == 0 {
+            entry.sellprice_fen = it.sellprice_fen;
+        }
+        if entry.buffbuy_fen == 0 {
+            entry.buffbuy_fen = it.buffbuy_fen;
+        }
+        if entry.buff_sell_num == 0 {
+            entry.buff_sell_num = it.buff_sell_num;
+        }
+        if entry.buff_buy_num == 0 {
+            entry.buff_buy_num = it.buff_buy_num;
+        }
+        if entry.steamsell == 0 {
+            entry.steamsell = it.steamsell;
+        }
+        if entry.steambuy == 0 {
+            entry.steambuy = it.steambuy;
+        }
+        if entry.steamsellnum == 0 {
+            entry.steamsellnum = it.steamsellnum;
+        }
+        if entry.steambuynum == 0 {
+            entry.steambuynum = it.steambuynum;
+        }
+        if entry.steamsell_cny == 0 {
+            entry.steamsell_cny = it.steamsell_cny;
+        }
+    }
+
+    let mut done = 0usize;
+    let mut skipped = 0usize;
+    for (key, it) in agg {
+        let quote = Quote {
+            hashname: if it.market_name.is_empty() {
+                it.name.clone()
+            } else {
+                it.market_name.clone()
+            },
+            steamsell: it.steamsell,
+            steamsell_cny: it.steamsell_cny,
+            steambuy: it.steambuy,
+            steambuynum: it.steambuynum,
+            steamsellnum: it.steamsellnum,
+            buffsell: it.sellprice_fen,
+            buffbuy: it.buffbuy_fen,
+            buff_sell_num: it.buff_sell_num,
+            buff_buy_num: it.buff_buy_num,
+            buyrmb: 0,
+        };
+        // 两侧都没价的不进决策表（没数据可算）。
+        if quote.steamsell <= 0 && quote.buffsell <= 0 {
+            skipped += 1;
+            continue;
+        }
+        let limits = resolve_price_limits(&st.store, &key, &global_config);
+        let result = strategy::decide_with_limits(&quote, rate, limits);
+        persist_strategy(&st.store, &result);
+        done += 1;
+    }
+
+    Json(serde_json::json!({
+        "ok": true,
+        "rebuilt": done,
+        "skipped": skipped,
+        "usd_rate": rate,
+    }))
+    .into_response()
 }
 
 /// 跨平台比价报表：基于本机已扫价饰品（跨账号按饰品名聚合），并列买卖双向价差/利润率。

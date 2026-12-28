@@ -197,12 +197,28 @@ pub struct DecisionResult {
     pub cooldown_hours: i64,
     /// 兜底成本（人民币分）
     pub cost: i64,
-    /// 卖 BUFF 利润率（%）
+    /// 卖 BUFF 利润率（%；L4 判定用，口径同 pro_steam `s2b_profit`）
     pub s2b: f64,
-    /// 卖 Steam 利润率（%）
+    /// 卖 Steam 利润率（%；L4 判定用，口径同 pro_steam `b2s_profit`）
     pub b2s: f64,
-    /// 建议保守卖价（人民币分；0 = 暂无有效卖价）
+    /// 卖 BUFF 到手利润率（%；以兜底成本为基准，口径同 `bper`）
+    pub bper: f64,
+    /// 卖 Steam 到手利润率（%；以兜底成本为基准，口径同 `sper`）——方向判定用它
+    pub sper: f64,
+    /// 建议保守卖价（人民币分；两侧在售价取较小者，用于筛选与底价拦截）
     pub suggested_price: i64,
+    /// Steam 侧建议挂单价（人民币分，买家实付 = 当前卖一价）
+    pub steam_sell_fen: i64,
+    /// Steam 侧该挂单价对应的卖家到手（人民币分，×0.87）
+    pub steam_receive_fen: i64,
+    /// BUFF 侧建议挂单价（人民币分，= 当前在售最低价）
+    pub buff_sell_fen: i64,
+    /// BUFF 侧该挂单价对应的卖家到手（人民币分，×0.95）
+    pub buff_receive_fen: i64,
+    /// 目标平台（direction 指向的平台）建议挂单价（人民币分）。
+    pub target_sell_fen: i64,
+    /// 目标平台建议挂单价对应的到手价（人民币分）。
+    pub target_receive_fen: i64,
     /// 买入参考价（人民币分；0 = 暂无有效买入盘口）。
     pub buy_price: i64,
     /// 建议卖价低于客户底价 → 不建议挂出。
@@ -212,7 +228,10 @@ pub struct DecisionResult {
     pub reason: String,
 }
 
+/// Steam 手续费：卖家到手 87%（对齐 pro_steam `STEAM_FEE`）。
 const STEAM_FEE: f64 = 0.87;
+/// BUFF 手续费：卖家到手 95%（对齐 pro_steam `BUFF_FEE`）。
+const BUFF_FEE: f64 = 0.95;
 /// 平台倾向阈值：卖 Steam 利润率高出卖 BUFF 这么多才切 Steam。
 const PLATFORM_BIAS: f64 = 2.0;
 
@@ -288,18 +307,48 @@ pub fn decide_with_limits(
         (None, None) => None,
     };
 
-    // 卖 BUFF 利润率：以 BUFF 求购价为成本基准。
+    // 卖 BUFF 利润率（L4 判定用，对齐 pro_steam save_result 的 s2b_profit）：
+    // 以 BUFF 求购价为成本基准，保守卖价按 Steam 抽成折算。
     let s2b = match (nonempty(q.buffbuy), consv_sell_rmb) {
         (Some(buy), Some(consv)) => (consv * STEAM_FEE - buy) / buy * 100.0,
         _ => 0.0,
     };
-    // 卖 Steam 利润率：以 Steam 买一为成本基准（BUFF 在售分折美分）。
+    // 卖 Steam 利润率（L4 判定用，对齐 b2s_profit）：以 Steam 买一为成本基准。
     let b2s = match nonempty(q.steambuy) {
         Some(steam_buy) => match nonempty(q.buffsell) {
             Some(buff_sell) => (buff_sell / rate - steam_buy) / steam_buy * 100.0,
             None => 0.0,
         },
         None => 0.0,
+    };
+
+    // ============ 两平台各自的价格与利润率（口径对齐 pro_steam calc_profit_calc）============
+    // 卖一件东西挂在哪个平台，价格就得按那个平台定，跨平台取小数没有意义。
+    // Steam：挂 = 卖一价（买家实付），卖家到手 ×0.87；BUFF：挂 = 在售最低价，到手 ×0.95。
+    let steam_sell_fen = steam_sell_rmb.map(|v| v.round() as i64).unwrap_or(0);
+    let steam_receive_fen = if steam_sell_fen > 0 {
+        (steam_sell_fen as f64 * STEAM_FEE).floor() as i64
+    } else {
+        0
+    };
+    let buff_sell_fen = nonempty(q.buffsell).map(|v| v.round() as i64).unwrap_or(0);
+    let buff_receive_fen = if buff_sell_fen > 0 {
+        (buff_sell_fen as f64 * BUFF_FEE).floor() as i64
+    } else {
+        0
+    };
+
+    // bper（卖 BUFF 利润率）/ sper（卖 Steam 利润率）：成本基准 = 兜底成本，
+    // 分子是各自平台扣完手续费后的到手价（真正能拿到手的钱）。
+    let bper = if cost > 0 && buff_receive_fen > 0 {
+        (buff_receive_fen - cost) as f64 / cost as f64 * 100.0
+    } else {
+        0.0
+    };
+    let sper = if cost > 0 && steam_receive_fen > 0 {
+        (steam_receive_fen - cost) as f64 / cost as f64 * 100.0
+    } else {
+        0.0
     };
 
     let suggested_price = consv_sell_rmb.map(|v| v.round() as i64).unwrap_or(0);
@@ -309,15 +358,23 @@ pub fn decide_with_limits(
     let below_floor = limits.floor_fen > 0 && suggested_price > 0 && suggested_price < limits.floor_fen;
     let above_ceiling = limits.ceiling_fen > 0 && buy_price_i64 > 0 && buy_price_i64 > limits.ceiling_fen;
 
-    // 平台倾向：卖 Steam 利润率明显更高才切 Steam，否则默认卖 BUFF；低于底价强制观望。
+    // 平台倾向（对齐 calc_profit_calc 的 platform 判定）：
+    // Steam 到手利润率要高出 BUFF 这么多才切 Steam，否则留 BUFF（steam 号口径）。
     let direction = if below_floor {
         Direction::Skip
     } else if consv_sell_rmb.is_none() || cost <= 0 {
         Direction::Skip
-    } else if b2s > s2b + PLATFORM_BIAS {
+    } else if sper > bper + PLATFORM_BIAS {
         Direction::SellSteam
     } else {
         Direction::SellBuff
+    };
+
+    // 目标平台：要挂的价格与该价对应的到手价（人民币分）。
+    let (target_sell_fen, target_receive_fen) = match direction {
+        Direction::SellSteam => (steam_sell_fen, steam_receive_fen),
+        Direction::SellBuff => (buff_sell_fen, buff_receive_fen),
+        Direction::Skip => (0, 0),
     };
 
     // 分层判定（对齐 pro_steam save_result）。
@@ -336,8 +393,8 @@ pub fn decide_with_limits(
     };
 
     let mut reason = format!(
-        "成本{}分；卖BUFF利润率{:.1}%；卖Steam利润率{:.1}%；方向{:?}",
-        cost, s2b, b2s, direction
+        "成本{}分；Steam挂{}分(到手{})利润率{:.1}%；BUFF挂{}分(到手{})利润率{:.1}%；方向{:?}",
+        cost, steam_sell_fen, steam_receive_fen, sper, buff_sell_fen, buff_receive_fen, bper, direction
     );
     if below_floor {
         reason = format!("建议卖价{}分低于底价{}分，不建议挂出", suggested_price, limits.floor_fen);
@@ -354,7 +411,15 @@ pub fn decide_with_limits(
         cost,
         s2b,
         b2s,
+        sper,
+        bper,
         suggested_price,
+        steam_sell_fen,
+        steam_receive_fen,
+        buff_sell_fen,
+        buff_receive_fen,
+        target_sell_fen,
+        target_receive_fen,
         buy_price: buy_price_i64,
         below_floor,
         above_ceiling,
@@ -542,6 +607,57 @@ mod tests {
             decide(&q, DEFAULT_USD_RATE).suggested_price,
             (104.0 * DEFAULT_USD_RATE).round() as i64
         );
+    }
+
+    /// 实测场景（Dreams & Nightmares）：BUFF 在售 5.05 元、Steam 卖一 104 美分（精确人民币 6.94 元）。
+    /// 旧口径取两侧较小价（505 分）当建议价 → 挂 Steam 白送 1.9 元/件（本机真实踩过）。
+    /// 新口径必须按平台各自定价：判定卖 Steam 时建议价 = 694 分，到手 603 分。
+    #[test]
+    fn two_sided_prices_not_min() {
+        let q = Quote {
+            hashname: "Dreams & Nightmares Case".into(),
+            steamsell: 104,
+            steambuy: 100,
+            steambuynum: 5,
+            steamsellnum: 30,
+            buffsell: 505,
+            buffbuy: 400,
+            steamsell_cny: 694,
+            ..Default::default()
+        };
+        let d = decide(&q, 6.8);
+        assert_eq!(d.direction, Direction::SellSteam);
+        assert_eq!(d.steam_sell_fen, 694);
+        assert_eq!(d.steam_receive_fen, 603);
+        assert_eq!(d.buff_sell_fen, 505);
+        assert_eq!(d.buff_receive_fen, 479);
+        // 目标平台价格必须是 Steam 自己的价，不能是两侧较小值
+        assert_eq!(d.target_sell_fen, 694);
+        assert_eq!(d.target_receive_fen, 603);
+        assert_ne!(d.target_sell_fen, d.suggested_price.min(505));
+        // 成本 = max(BUFF 求购 400, Steam 买一 680) = 680 → 两侧利润率都要算得出来
+        assert_eq!(d.cost, 680);
+        assert!(d.sper < 0.0 && d.bper < 0.0);
+    }
+
+    /// BUFF 明显更赚时必须给 BUFF 的价，而不是 Steam 的价。
+    #[test]
+    fn picks_buff_price_when_buff_wins() {
+        let q = Quote {
+            hashname: "Cheap Sticker".into(),
+            steamsell: 30,
+            steambuy: 20,
+            steambuynum: 5,
+            steamsellnum: 9,
+            buffsell: 900,
+            buffbuy: 300,
+            ..Default::default()
+        };
+        let d = decide(&q, 6.8);
+        assert_eq!(d.direction, Direction::SellBuff);
+        assert_eq!(d.target_sell_fen, 900);
+        assert_eq!(d.target_receive_fen, 855); // ×0.95
+        assert!(d.bper > d.sper);
     }
 
     #[test]
